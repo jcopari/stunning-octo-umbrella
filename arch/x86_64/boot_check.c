@@ -1,6 +1,10 @@
 #include "arch_halt.h"
 #include "arch_init.h"
 #include "boot_info.h"
+#ifdef KERNEL_TEST_EXIT
+#include "cpu_local.h"
+#include "hal_apic.h"
+#endif
 #include "hal_cpu.h"
 #include "kpanic.h"
 #include "kprintf.h"
@@ -15,6 +19,10 @@ static uint64_t cpu_read_rbp(void *ctx) {
     return rbp;
 }
 
+static bool cpu_stack_bounds(void *ctx, uint64_t *min_out, uint64_t *max_out) {
+    return arch_smp_stack_bounds(cpu_read_rbp(ctx), min_out, max_out);
+}
+
 static void cpu_halt_all(void *ctx) {
     (void)ctx;
     arch_halt_forever();
@@ -23,6 +31,7 @@ static void cpu_halt_all(void *ctx) {
 static const HalCpuOps g_cpu_ops = {
     .read_rbp = cpu_read_rbp,
     .halt_all = cpu_halt_all,
+    .stack_bounds = cpu_stack_bounds,
     .ctx = NULL,
 };
 
@@ -41,9 +50,13 @@ void arch_early_init(void) {
 #define ARCH_PAGE_MASK UINT64_C(0xFFF)
 #define ARCH_EXIT_PASS UINT32_C(0x10)
 #define ARCH_EXIT_FAIL UINT32_C(0x11)
+#define ARCH_TIMER_MIN_TICKS UINT64_C(3)
+#define ARCH_TIMER_WAIT_ITERS 64U
 
 typedef struct {
     uint64_t cr3;
+    uint32_t madt_cpus;
+    uint32_t online_cpus;
     bool nxe_ok;
     bool wp_ok;
     bool info_ok;
@@ -51,39 +64,80 @@ typedef struct {
     bool idt_ok;
     bool de_ok;
     bool df_ist1_ok;
+    bool pic_masked;
+    bool timer_ok;
+    bool gs_distinct;
 } BootCheckResult;
+
+static bool wait_for_bsp_ticks(uint64_t target) {
+    CpuLocal *cpu = hal_cpu_local_get();
+    if (cpu == NULL) {
+        return false;
+    }
+    arch_sti();
+    for (uint32_t i = 0U; i < ARCH_TIMER_WAIT_ITERS; ++i) {
+        if (__atomic_load_n(&cpu->tick_count, __ATOMIC_RELAXED) >= target) {
+            break;
+        }
+        __asm__ volatile("hlt" : : : "memory");
+    }
+    arch_cli();
+    return __atomic_load_n(&cpu->tick_count, __ATOMIC_RELAXED) >= target;
+}
 
 static void report_boot_check(const BootCheckResult *r) {
     kprintf("BOOT_CHECK CR3=0x%016lx EFER.NXE=%d CR0.WP=%d BOOT_INFO=%s GDT=%s IDT=%s DE=%s "
-            "DF_IST1=%s\n",
+            "DF_IST1=%s PIC_MASKED=%s MADT_CPUS=%u APIC_TIMER=%s ONLINE_CPUS=%u GS_DISTINCT=%s\n",
             (unsigned long)r->cr3, r->nxe_ok ? 1 : 0, r->wp_ok ? 1 : 0, r->info_ok ? "OK" : "FAIL",
             r->gdt_ok ? "OK" : "FAIL", r->idt_ok ? "OK" : "FAIL", r->de_ok ? "OK" : "FAIL",
-            r->df_ist1_ok ? "OK" : "FAIL");
+            r->df_ist1_ok ? "OK" : "FAIL", r->pic_masked ? "OK" : "FAIL", (unsigned)r->madt_cpus,
+            r->timer_ok ? "OK" : "FAIL", (unsigned)r->online_cpus, r->gs_distinct ? "OK" : "FAIL");
 }
-static bool run_and_report_boot_checks(BootInfoError err) {
+
+static bool run_and_report_boot_checks(BootInfoError err, const BootInfo *info) {
+    bool de_ok = arch_run_de_test();
+    bool df_ist1_ok = arch_run_df_ist1_test();
+    bool smp_ok = ((err == BOOT_INFO_OK) && arch_smp_init(info)) != 0;
+    bool ticks_ok =
+        (smp_ok && arch_smp_timer_ready() && wait_for_bsp_ticks(ARCH_TIMER_MIN_TICKS)) != 0;
+
     uint64_t cr3 = arch_read_cr3();
     BootCheckResult res = {
         .cr3 = cr3,
+        .madt_cpus = arch_smp_madt_cpu_count(),
+        .online_cpus = hal_smp_online_count(),
         .nxe_ok = (arch_read_efer() & ARCH_EFER_NXE_BIT) != UINT64_C(0),
         .wp_ok = (arch_read_cr0() & ARCH_CR0_WP_BIT) != UINT64_C(0),
         .info_ok = (err == BOOT_INFO_OK),
         .gdt_ok = arch_gdt_is_loaded(),
         .idt_ok = arch_idt_is_loaded(),
-        .de_ok = arch_run_de_test(),
-        .df_ist1_ok = arch_run_df_ist1_test(),
+        .de_ok = de_ok,
+        .df_ist1_ok = df_ist1_ok,
+        .pic_masked = arch_pic_is_masked(),
+        .timer_ok = ticks_ok,
+        .gs_distinct = (smp_ok && arch_smp_verify_gs_distinct()) != 0,
     };
-    bool cr3_ok = (cr3 != UINT64_C(0)) && ((cr3 & ARCH_PAGE_MASK) == UINT64_C(0));
+    bool cr3_ok = ((cr3 != UINT64_C(0)) && ((cr3 & ARCH_PAGE_MASK) == UINT64_C(0))) != 0;
+    bool all_ok =
+        (res.info_ok && cr3_ok && res.nxe_ok && res.wp_ok && res.gdt_ok && res.idt_ok &&
+         res.de_ok && res.df_ist1_ok && smp_ok && res.pic_masked && (res.madt_cpus > 0U) &&
+         res.timer_ok && (res.online_cpus == res.madt_cpus) && res.gs_distinct) != 0;
     report_boot_check(&res);
-    return (res.info_ok && cr3_ok && res.nxe_ok && res.wp_ok && res.gdt_ok && res.idt_ok &&
-            res.de_ok && res.df_ist1_ok) != 0;
+    return all_ok;
 }
 #endif
 
-void __attribute__((noreturn)) arch_post_kmain_check(BootInfoError err) {
+void __attribute__((noreturn)) arch_post_kmain_check(BootInfoError err, const BootInfo *info) {
 #ifdef KERNEL_TEST_EXIT
-    arch_debug_exit(run_and_report_boot_checks(err) ? ARCH_EXIT_PASS : ARCH_EXIT_FAIL);
-#else
-    (void)err;
-#endif
+    arch_debug_exit(run_and_report_boot_checks(err, info) ? ARCH_EXIT_PASS : ARCH_EXIT_FAIL);
     arch_halt_forever();
+#else
+    if (err == BOOT_INFO_OK && arch_smp_init(info)) {
+        arch_sti();
+        for (;;) {
+            __asm__ volatile("hlt");
+        }
+    }
+    arch_halt_forever();
+#endif
 }

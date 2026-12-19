@@ -3,6 +3,8 @@ default rel
 
 section .text.boot
 global _start
+global stack_bottom
+global stack_top
 extern kmain
 extern arch_early_init
 extern arch_post_kmain_check
@@ -25,8 +27,9 @@ _start:
     mov rdi, rbx
     call kmain
 
-    ; Passa BootInfoError (eax) para checagem arquitetural pos-kmain.
+    ; Passa BootInfoError (edi) e const BootInfo *info (rsi) para checagem pos-kmain.
     mov edi, eax
+    mov rsi, rbx
     call arch_post_kmain_check
 
 .halt:

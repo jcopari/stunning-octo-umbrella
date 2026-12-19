@@ -68,6 +68,7 @@ trap cleanup EXIT
 QEMU_ARGS=(
     -machine q35
     -cpu qemu64
+    -smp "${QEMU_SMP:-4}"
     -m 128M
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_FOUND}"
 )
@@ -105,11 +106,11 @@ if [[ "${EXIT_CODE}" -ne 33 ]]; then
     exit "${EXIT_CODE}"
 fi
 
-for token in "BOOT_CHECK" "EFER.NXE=1" "CR0.WP=1" "BOOT_INFO=OK" "GDT=OK" "IDT=OK" "DE=OK" "DF_IST1=OK"; do
+for token in "BOOT_CHECK" "EFER.NXE=1" "CR0.WP=1" "BOOT_INFO=OK" "GDT=OK" "IDT=OK" "DE=OK" "DF_IST1=OK" "PIC_MASKED=OK" "MADT_CPUS=4" "APIC_TIMER=OK" "ONLINE_CPUS=4" "GS_DISTINCT=OK"; do
     if ! grep -q "${token}" "${SERIAL_LOG}"; then
-        echo "FAIL [AC-2A.05]: marcador serial obrigatorio ausente: ${token}" >&2
+        echo "FAIL [AC-2B.04]: marcador serial obrigatorio ausente: ${token}" >&2
         exit 1
     fi
 done
 
-echo "PASS [AC-2A.05]: QEMU/OVMF OK (isa-debug-exit=33, NXE=1, WP=1, BOOT_INFO=OK, GDT=OK, IDT=OK, DE=OK, DF_IST1=OK)"
+echo "PASS [AC-2B.04]: QEMU/OVMF OK (isa-debug-exit=33, 2A+2B, SMP=4, PIC_MASKED=OK, MADT_CPUS=4, APIC_TIMER=OK, ONLINE_CPUS=4, GS_DISTINCT=OK)"

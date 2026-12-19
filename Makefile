@@ -28,15 +28,23 @@ KERNEL_C_SRCS := \
     kernel/src/kprintf.c \
     kernel/src/kpanic.c \
     kernel/src/desc_tables.c \
+    kernel/src/acpi_madt.c \
+    kernel/src/cpu_local.c \
     kernel/src/ubsan.c \
     kernel/src/kmain.c \
     arch/x86_64/serial.c \
     arch/x86_64/gdt.c \
     arch/x86_64/idt.c \
+    arch/x86_64/early_mmu.c \
+    arch/x86_64/pic8259.c \
+    arch/x86_64/lapic.c \
+    arch/x86_64/apic_timer.c \
+    arch/x86_64/smp_boot.c \
     arch/x86_64/boot_check.c
 KERNEL_ASM_SRCS := \
     arch/x86_64/entry.asm \
-    arch/x86_64/isr.asm
+    arch/x86_64/isr.asm \
+    arch/x86_64/ap_trampoline.asm
 
 KERNEL_OBJS := \
     $(patsubst %.c,$(BUILD_DIR)/%.o,$(KERNEL_C_SRCS)) \
@@ -183,6 +191,10 @@ test-host:
 	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
 	    tests/test_kpanic_unwind.c kernel/src/kpanic.c kernel/src/kprintf.c kernel/src/kformat.c \
 	    -o $(BUILD_DIR)/tests/test_kpanic_unwind
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_acpi_madt.c kernel/src/acpi_madt.c -o $(BUILD_DIR)/tests/test_acpi_madt
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_cpu_local.c kernel/src/cpu_local.c -o $(BUILD_DIR)/tests/test_cpu_local
 	./$(BUILD_DIR)/tests/test_memory_map
 	./$(BUILD_DIR)/tests/test_boot_info
 	./$(BUILD_DIR)/tests/test_klib
@@ -195,6 +207,8 @@ test-host:
 	./$(BUILD_DIR)/tests/test_kformat
 	./$(BUILD_DIR)/tests/test_desc_tables
 	./$(BUILD_DIR)/tests/test_kpanic_unwind
+	./$(BUILD_DIR)/tests/test_acpi_madt
+	./$(BUILD_DIR)/tests/test_cpu_local
 	./tests/test_arch_isolation.sh
 
 fuzz:
