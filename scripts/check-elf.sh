@@ -128,4 +128,82 @@ check_section_flags ".rodata" "A" "WX"
 check_section_flags ".data" "AW" "X"
 check_section_flags ".bss" "AW" "X"
 
-echo "PASS [check-elf]: ${ELF_FILE} OK (entry=${ENTRY_ADDR}, PT_LOAD=${LOAD_COUNT}, W^X e higher-half validados)"
+# AC-1.06: _start == 0xFFFFFFFF80000000 e simbolos de fronteira ordenados/alinhados a 4 KiB
+SYMTAB="$("${READELF}" -sW "${ELF_FILE}")"
+
+lookup_symbol_hex() {
+    local sym_name="$1"
+    awk -v sym="${sym_name}" '
+        NF >= 8 && $1 ~ /^[0-9]+:$/ && $7 != "UND" && $NF == sym {
+            print $2
+            exit
+        }
+    ' <<<"${SYMTAB}"
+}
+
+check_aligned_4k() {
+    local label="$1"
+    local norm="$2"
+    if [[ "${norm:13:3}" != "000" ]]; then
+        echo "FAIL [AC-1.06]: ${label} (0x${norm}) nao alinhado a 4 KiB" >&2
+        exit 1
+    fi
+}
+
+ENTRY_NORM="$(normalize_hex64 "${ENTRY_ADDR}")"
+if [[ "${ENTRY_NORM}" != "${KERNEL_BASE_HEX}" ]]; then
+    echo "FAIL [AC-1.06]: Entry point (0x${ENTRY_NORM}) != 0x${KERNEL_BASE_HEX}" >&2
+    exit 1
+fi
+
+START_RAW="$(lookup_symbol_hex "_start")"
+if [[ -z "${START_RAW}" ]]; then
+    echo "FAIL [AC-1.06]: simbolo obrigatorio ausente: _start" >&2
+    exit 1
+fi
+START_NORM="$(normalize_hex64 "${START_RAW}")"
+if [[ "${START_NORM}" != "${KERNEL_BASE_HEX}" ]]; then
+    echo "FAIL [AC-1.06]: _start (0x${START_NORM}) != 0x${KERNEL_BASE_HEX}" >&2
+    exit 1
+fi
+
+BOUNDARY_SYMS=(
+    __kernel_start
+    __text_start
+    __text_end
+    __rodata_start
+    __rodata_end
+    __data_start
+    __data_end
+    __bss_start
+    __bss_end
+    __kernel_end
+)
+
+PREV_NORM=""
+PREV_SYM=""
+for sym in "${BOUNDARY_SYMS[@]}"; do
+    raw_val="$(lookup_symbol_hex "${sym}")"
+    if [[ -z "${raw_val}" ]]; then
+        echo "FAIL [AC-1.06]: simbolo de fronteira ausente: ${sym}" >&2
+        exit 1
+    fi
+    if [[ ! "${raw_val}" =~ ^(0[xX])?[0-9a-fA-F]+$ ]]; then
+        echo "FAIL [AC-1.06]: endereco invalido para simbolo ${sym}: ${raw_val}" >&2
+        exit 1
+    fi
+    sym_norm="$(normalize_hex64 "${raw_val}")"
+    check_aligned_4k "${sym}" "${sym_norm}"
+    if [[ "${sym}" == "__kernel_start" && "${sym_norm}" != "${KERNEL_BASE_HEX}" ]]; then
+        echo "FAIL [AC-1.06]: __kernel_start (0x${sym_norm}) != 0x${KERNEL_BASE_HEX}" >&2
+        exit 1
+    fi
+    if [[ -n "${PREV_NORM}" && "${sym_norm}" < "${PREV_NORM}" ]]; then
+        echo "FAIL [AC-1.06]: simbolos fora de ordem: ${PREV_SYM} (0x${PREV_NORM}) > ${sym} (0x${sym_norm})" >&2
+        exit 1
+    fi
+    PREV_NORM="${sym_norm}"
+    PREV_SYM="${sym}"
+done
+
+echo "PASS [check-elf]: ${ELF_FILE} OK (entry=${ENTRY_ADDR}, PT_LOAD=${LOAD_COUNT}, W^X, higher-half e simbolos AC-1.06 validados)"

@@ -14,27 +14,46 @@ PHDRS
 SECTIONS
 {
     . = KERNEL_BASE;
+    __kernel_start = .;
+    __text_start = .;
 
     .text : ALIGN(4K) {
+        *(.text.boot)
         *(.text .text.*)
     } :text
 
+    . = ALIGN(4K);
+    __text_end = .;
+
     . = ALIGN(CONSTANT(MAXPAGESIZE));
+    __rodata_start = .;
 
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)
     } :rodata
 
+    . = ALIGN(4K);
+    __rodata_end = .;
+
     . = ALIGN(CONSTANT(MAXPAGESIZE));
+    __data_start = .;
 
     .data : ALIGN(4K) {
         *(.data .data.*)
     } :data
 
+    . = ALIGN(4K);
+    __data_end = .;
+    __bss_start = .;
+
     .bss : ALIGN(4K) {
         *(COMMON)
         *(.bss .bss.*)
     } :data
+
+    . = ALIGN(4K);
+    __bss_end = .;
+    __kernel_end = .;
 
     /DISCARD/ : {
         *(.comment)

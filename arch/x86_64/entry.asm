@@ -1,9 +1,10 @@
 bits 64
 default rel
 
-section .text
+section .text.boot
 global _start
 extern kmain
+extern arch_post_kmain_check
 
 ; Ponto de entrada do kernel higher-half (System V AMD64 ABI).
 ; Entrada: rdi = const BootInfo *info
@@ -17,6 +18,10 @@ _start:
 
     ; kmain recebe const BootInfo *info em rdi.
     call kmain
+
+    ; Passa BootInfoError (eax) para checagem arquitetural pos-kmain.
+    mov edi, eax
+    call arch_post_kmain_check
 
 .halt:
     cli
