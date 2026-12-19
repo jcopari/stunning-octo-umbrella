@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "boot_info.h"
+#include "compiler.h"
 #include "memory_map.h"
 #include "spinlock.h"
 
@@ -48,7 +49,7 @@ static void freelist_push(PmmAllocator *pmm, uint32_t pfn, uint32_t order) {
     pmm->free_order_mask |= (UINT32_C(1) << order);
 }
 
-static void freelist_remove(PmmAllocator *pmm, uint32_t pfn, uint32_t order) {
+static inline void freelist_remove(PmmAllocator *pmm, uint32_t pfn, uint32_t order) {
     PmmFrameMeta *m = &pmm->frames[pfn];
     uint32_t *prev_link =
         (m->prev != PMM_PFN_NONE) ? &pmm->frames[m->prev].next : &pmm->free_heads[order];
@@ -226,13 +227,13 @@ size_t pmm_reclaim_regions(PmmAllocator *pmm, const MemoryMap *mmap,
 }
 
 uint64_t pmm_alloc_pages(PmmAllocator *pmm, uint32_t order) {
-    if (pmm == NULL || !pmm->initialized || order > PMM_MAX_ORDER) {
+    if (FT_UNLIKELY(pmm == NULL || !pmm->initialized || order > PMM_MAX_ORDER)) {
         return 0U;
     }
     uint64_t flags = spinlock_lock_irqsave(&pmm->lock);
     uint32_t avail = pmm->free_order_mask >> order;
     uint64_t phys = 0U;
-    if (avail != 0U) {
+    if (FT_LIKELY(avail != 0U)) {
         uint32_t found = order + (uint32_t)__builtin_ctz(avail);
         phys = take_and_split(pmm, pmm->free_heads[found], found, order);
     }
@@ -241,39 +242,36 @@ uint64_t pmm_alloc_pages(PmmAllocator *pmm, uint32_t order) {
 }
 
 uint64_t pmm_alloc_pages_dma(PmmAllocator *pmm, uint32_t order, uint64_t max_phys) {
-    if (pmm == NULL || !pmm->initialized || order > PMM_MAX_ORDER) {
-        return 0U;
-    }
-    uint64_t block_bytes = KERNEL_PAGE_SIZE << order;
-    if (max_phys < block_bytes) {
+    if (pmm == NULL || !pmm->initialized || order > PMM_MAX_ORDER ||
+        max_phys < (KERNEL_PAGE_SIZE << order)) {
         return 0U;
     }
     uint64_t flags = spinlock_lock_irqsave(&pmm->lock);
     uint32_t found = 0U;
-    uint32_t pfn = find_dma_block(pmm, order, max_phys - block_bytes, &found);
+    uint32_t pfn = find_dma_block(pmm, order, max_phys - (KERNEL_PAGE_SIZE << order), &found);
     uint64_t phys = (pfn != PMM_PFN_NONE) ? take_and_split(pmm, pfn, found, order) : 0U;
     spinlock_unlock_irqrestore(&pmm->lock, flags);
     return phys;
 }
 
 PmmError pmm_free_pages(PmmAllocator *pmm, uint64_t phys, uint32_t order) {
-    if (pmm == NULL) {
+    if (FT_UNLIKELY(pmm == NULL)) {
         return PMM_ERR_NULL;
     }
-    if (!pmm->initialized || order > PMM_MAX_ORDER) {
+    if (FT_UNLIKELY(!pmm->initialized || order > PMM_MAX_ORDER)) {
         return PMM_ERR_INVALID_ARG;
     }
-    if ((phys & ((KERNEL_PAGE_SIZE << order) - 1U)) != 0U) {
+    if (FT_UNLIKELY((phys & ((KERNEL_PAGE_SIZE << order) - 1U)) != 0U)) {
         return PMM_ERR_ALIGNMENT;
     }
     uint64_t pfn64 = phys >> PMM_PAGE_SHIFT;
     uint64_t pages = UINT64_C(1) << order;
     uint64_t flags = spinlock_lock_irqsave(&pmm->lock);
     PmmError err = PMM_OK;
-    if (pfn64 >= pmm->total_pages || pages > (pmm->total_pages - pfn64)) {
+    if (FT_UNLIKELY(pfn64 >= pmm->total_pages || pages > (pmm->total_pages - pfn64))) {
         err = PMM_ERR_OUT_OF_RANGE;
-    } else if (pmm->frames[pfn64].state != PMM_STATE_ALLOCATED ||
-               pmm->frames[pfn64].order != order) {
+    } else if (FT_UNLIKELY(pmm->frames[pfn64].state != PMM_STATE_ALLOCATED ||
+                           pmm->frames[pfn64].order != order)) {
         err = PMM_ERR_DOUBLE_FREE;
     } else {
         pmm->allocated_pages -= pages;

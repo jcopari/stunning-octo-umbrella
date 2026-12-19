@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "compiler.h"
 #include "memory_map.h"
 #include "spinlock.h"
 
@@ -34,27 +35,25 @@ typedef struct CreatedTables {
 } CreatedTables;
 
 static bool ops_valid(const VmmOps *ops) {
-    if (ops == NULL || ops->alloc_page == NULL || ops->free_page == NULL) {
-        return false;
-    }
-    if (ops->phys_to_ptr == NULL || ops->tlb_shootdown == NULL) {
+    if (ops == NULL || ops->alloc_page == NULL || ops->free_page == NULL ||
+        ops->phys_to_ptr == NULL || ops->tlb_shootdown == NULL) {
         return false;
     }
     return true;
 }
 
 static VmmError validate_as_virt(const AddressSpace *as, uint64_t virt) {
-    if (as == NULL || !ops_valid(as->ops)) {
+    if (FT_UNLIKELY(as == NULL || !ops_valid(as->ops))) {
         return VMM_ERR_NULL;
     }
-    if (!is_canonical_addr(virt)) {
+    if (FT_UNLIKELY(!is_canonical_addr(virt))) {
         return VMM_ERR_NON_CANONICAL;
     }
     return ((virt & (KERNEL_PAGE_SIZE - 1U)) != 0U) ? VMM_ERR_ALIGNMENT : VMM_OK;
 }
 
 static VmmError validate_phys(uint64_t phys) {
-    if ((phys & (KERNEL_PAGE_SIZE - 1U)) != 0U) {
+    if (FT_UNLIKELY((phys & (KERNEL_PAGE_SIZE - 1U)) != 0U)) {
         return VMM_ERR_ALIGNMENT;
     }
     return (phys > MAX_PHYS_ADDR) ? VMM_ERR_PHYS_RANGE : VMM_OK;
@@ -114,8 +113,8 @@ static uint64_t alloc_child_table(const AddressSpace *as, uint64_t *slot, Create
         return 0U;
     }
     uint64_t *next_tbl = (uint64_t *)as->ops->phys_to_ptr(as->ops->ctx, next_phys);
-    for (size_t i = 0U; i < PT_ENTRIES; ++i) {
-        next_tbl[i] = 0U;
+    for (size_t i = 0U; i < PT_ENTRIES; i += 4U) {
+        next_tbl[i] = next_tbl[i + 1U] = next_tbl[i + 2U] = next_tbl[i + 3U] = 0U;
     }
     *slot = (next_phys & PTE_ADDR_MASK) | PTE_PRESENT | PTE_RW;
     created->parent_slots[created->count] = slot;
@@ -155,14 +154,14 @@ static size_t prune_empty_tables(const AddressSpace *as, const WalkPath *path, u
     size_t count = 0U;
     for (uint32_t step = VMM_LEVELS - 1U; step > 0U; --step) {
         uint64_t *tbl = (uint64_t *)as->ops->phys_to_ptr(as->ops->ctx, path->table_phys[step]);
-        bool empty = true;
-        for (size_t i = 0U; i < PT_ENTRIES; ++i) {
-            if (tbl[i] != 0U) {
-                empty = false;
+        uint64_t busy = 0U;
+        for (size_t i = 0U; i < PT_ENTRIES; i += 4U) {
+            busy |= tbl[i] | tbl[i + 1U] | tbl[i + 2U] | tbl[i + 3U];
+            if (busy != 0U) {
                 break;
             }
         }
-        if (!empty) {
+        if (busy != 0U) {
             break;
         }
         *path->slots[step - 1U] = 0U;
@@ -187,7 +186,7 @@ static VmmError lock_validated_leaf(AddressSpace *as, uint64_t virt, WalkPath *p
     }
     spinlock_lock(&as->lock);
     err = walk_path(as, virt, NULL, path);
-    if (err != VMM_OK || (*path->slots[VMM_LEVELS - 1U] & PTE_PRESENT) == 0U) {
+    if (FT_UNLIKELY(err != VMM_OK || (*path->slots[VMM_LEVELS - 1U] & PTE_PRESENT) == 0U)) {
         spinlock_unlock(&as->lock);
         return (err != VMM_OK) ? err : VMM_ERR_NOT_MAPPED;
     }
