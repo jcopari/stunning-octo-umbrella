@@ -18,30 +18,33 @@ if [ "${PERF_DETERMINISTIC_ONLY:-0}" = "1" ]; then
     EXTRA_FLAGS+=(--deterministic-only)
 fi
 
+run_perf_stat() {
+    local bin="$1"
+    local out_csv="$2"
+    local label="$3"
+    if ! "${PIN_CMD[@]}" perf stat -x, \
+        -e cycles,instructions,branches,branch-misses,cache-references,cache-misses \
+        "$bin" --quick >/dev/null 2>"$out_csv"; then
+        echo "AVISO: perf stat falhou ($label); continuando com cachegrind."
+        rm -f "$out_csv"
+    fi
+}
+
 echo "==> [eq-perf] compilando benchmarks (ambiente sem SSE/MMX, -O2)..."
 make perf-build
 
-echo "==> [eq-perf] executando microbenchmarks Etapa 0 + Etapa 1..."
+echo "==> [eq-perf] executando microbenchmarks (Etapa 0 + Etapa 1 + 2A)..."
 "${PIN_CMD[@]}" ./build/perf/bench_klib > "$PERF_DIR/bench.out"
 "${PIN_CMD[@]}" ./build/perf/bench_boot > "$PERF_DIR/bench_boot.out"
+"${PIN_CMD[@]}" ./build/perf/bench_etapa2a > "$PERF_DIR/bench_2a.out"
 
-rm -f "$PERF_DIR/perf.csv" "$PERF_DIR/cachegrind.log" "$PERF_DIR/cachegrind.out"
-rm -f "$PERF_DIR/perf_boot.csv" "$PERF_DIR/cachegrind_boot.log" "$PERF_DIR/cachegrind_boot.out"
+rm -f "$PERF_DIR"/perf*.csv "$PERF_DIR"/cachegrind*.log "$PERF_DIR"/cachegrind*.out
 
 if command -v perf >/dev/null 2>&1; then
-    echo "==> [eq-perf] coletando perf stat (Etapa 0 + Etapa 1)..."
-    if ! "${PIN_CMD[@]}" perf stat -x, \
-        -e cycles,instructions,branches,branch-misses,cache-references,cache-misses \
-        ./build/perf/bench_klib --quick >/dev/null 2>"$PERF_DIR/perf.csv"; then
-        echo "AVISO: perf stat falhou (Etapa 0); continuando com cachegrind."
-        rm -f "$PERF_DIR/perf.csv"
-    fi
-    if ! "${PIN_CMD[@]}" perf stat -x, \
-        -e cycles,instructions,branches,branch-misses,cache-references,cache-misses \
-        ./build/perf/bench_boot --quick >/dev/null 2>"$PERF_DIR/perf_boot.csv"; then
-        echo "AVISO: perf stat falhou (Etapa 1); continuando com cachegrind."
-        rm -f "$PERF_DIR/perf_boot.csv"
-    fi
+    echo "==> [eq-perf] coletando perf stat (Etapa 0 + Etapa 1 + 2A)..."
+    run_perf_stat ./build/perf/bench_klib "$PERF_DIR/perf.csv" "Etapa 0"
+    run_perf_stat ./build/perf/bench_boot "$PERF_DIR/perf_boot.csv" "Etapa 1"
+    run_perf_stat ./build/perf/bench_etapa2a "$PERF_DIR/perf_2a.csv" "Etapa 2A"
 else
     echo "AVISO: perf ausente no host."
 fi
@@ -54,30 +57,30 @@ if command -v valgrind >/dev/null 2>&1; then
     valgrind --tool=cachegrind --cache-sim=yes --branch-sim=yes \
         --cachegrind-out-file="$PERF_DIR/cachegrind_boot.out" \
         ./build/perf/bench_boot --quick >/dev/null 2>"$PERF_DIR/cachegrind_boot.log"
+    valgrind --tool=cachegrind --cache-sim=yes --branch-sim=yes \
+        --cachegrind-out-file="$PERF_DIR/cachegrind_2a.out" \
+        ./build/perf/bench_etapa2a --quick >/dev/null 2>"$PERF_DIR/cachegrind_2a.log"
 else
     echo "AVISO: valgrind ausente no host."
 fi
 
-if [ "${1:-}" = "--record-snapshot" ]; then
-    python3 perf/check_budget.py \
-        "$PERF_DIR/bench.out" "$PERF_DIR/perf.csv" "$PERF_DIR/cachegrind.log" \
-        "${2:-$PERF_DIR/snapshot.json}" --record-json
-    exit 0
-fi
-
-if [ "${1:-}" = "--record-boot-snapshot" ]; then
-    python3 perf/check_budget.py \
-        "$PERF_DIR/bench_boot.out" "$PERF_DIR/perf_boot.csv" "$PERF_DIR/cachegrind_boot.log" \
-        "${2:-$PERF_DIR/boot_snapshot.json}" --record-json
-    exit 0
-fi
+case "${1:-}" in
+    --record-snapshot)
+        python3 perf/check_budget.py "$PERF_DIR/bench.out" "$PERF_DIR/perf.csv" "$PERF_DIR/cachegrind.log" "${2:-$PERF_DIR/snapshot.json}" --record-json
+        exit 0 ;;
+    --record-boot-snapshot)
+        python3 perf/check_budget.py "$PERF_DIR/bench_boot.out" "$PERF_DIR/perf_boot.csv" "$PERF_DIR/cachegrind_boot.log" "${2:-$PERF_DIR/boot_snapshot.json}" --record-json
+        exit 0 ;;
+    --record-2a-snapshot)
+        python3 perf/check_budget.py "$PERF_DIR/bench_2a.out" "$PERF_DIR/perf_2a.csv" "$PERF_DIR/cachegrind_2a.log" "${2:-$PERF_DIR/2a_snapshot.json}" --record-json
+        exit 0 ;;
+esac
 
 echo "--- Etapa 0 (klib / boot_info) ---"
-python3 perf/check_budget.py \
-    "$PERF_DIR/bench.out" "$PERF_DIR/perf.csv" "$PERF_DIR/cachegrind.log" \
-    "perf/budget.json" "${EXTRA_FLAGS[@]}"
+python3 perf/check_budget.py "$PERF_DIR/bench.out" "$PERF_DIR/perf.csv" "$PERF_DIR/cachegrind.log" "perf/budget.json" "${EXTRA_FLAGS[@]}"
 
 echo "--- Etapa 1 (elf_loader / mmap_norm / paging_builder) ---"
-python3 perf/check_budget.py \
-    "$PERF_DIR/bench_boot.out" "$PERF_DIR/perf_boot.csv" "$PERF_DIR/cachegrind_boot.log" \
-    "perf/budget.json" --section etapa_1 "${EXTRA_FLAGS[@]}"
+python3 perf/check_budget.py "$PERF_DIR/bench_boot.out" "$PERF_DIR/perf_boot.csv" "$PERF_DIR/cachegrind_boot.log" "perf/budget.json" --section etapa_1 "${EXTRA_FLAGS[@]}"
+
+echo "--- Etapa 2A (kformat / desc_tables) ---"
+python3 perf/check_budget.py "$PERF_DIR/bench_2a.out" "$PERF_DIR/perf_2a.csv" "$PERF_DIR/cachegrind_2a.log" "perf/budget.json" --section etapa_2a "${EXTRA_FLAGS[@]}"

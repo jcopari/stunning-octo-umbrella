@@ -222,6 +222,12 @@ perf-build:
 	    $(BUILD_DIR)/perf/bench_boot.o $(BUILD_DIR)/perf/elf_loader.o \
 	    $(BUILD_DIR)/perf/mmap_norm.o $(BUILD_DIR)/perf/paging_builder.o \
 	    -o $(BUILD_DIR)/perf/bench_boot
+	$(CC) $(PERF_CFLAGS) -c kernel/src/kformat.c -o $(BUILD_DIR)/perf/kformat.o
+	$(CC) $(PERF_CFLAGS) -c kernel/src/desc_tables.c -o $(BUILD_DIR)/perf/desc_tables.o
+	$(CC) $(PERF_HARNESS_CFLAGS) -c perf/bench_etapa2a.c -o $(BUILD_DIR)/perf/bench_etapa2a.o
+	$(CC) $(PERF_HARNESS_CFLAGS) \
+	    $(BUILD_DIR)/perf/bench_etapa2a.o $(BUILD_DIR)/perf/kformat.o \
+	    $(BUILD_DIR)/perf/desc_tables.o -o $(BUILD_DIR)/perf/bench_etapa2a
 
 perf: perf-build
 	./scripts/run-perf.sh
