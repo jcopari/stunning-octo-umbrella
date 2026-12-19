@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-build:
+    name: Static checks and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain and analyzers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm nasm make dosfstools mtools \
+            clang-format clang-tidy cppcheck shellcheck
+
+      - name: Lint shell scripts (shellcheck)
+        run: shellcheck scripts/*.sh tests/*.sh
+
+      - name: Check formatting (clang-format)
+        run: |
+          mapfile -t FMT_FILES < <(find arch kernel boot userspace tests perf -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null | sort)
+          clang-format --dry-run --Werror "${FMT_FILES[@]}"
+
+      - name: Build kernel, BOOTX64.EFI and ESP images
+        run: make kernel boot esp esp-test
+
+      - name: Verify ELF, PE/COFF and FAT32 contracts
+        run: |
+          ./scripts/check-elf.sh build/kernel.elf
+          ./scripts/check-pe.sh build/BOOTX64.EFI
+          ESP_LIST="$(mdir -i build/esp.img ::/EFI/BOOT ::/)"
+          for required in "BOOTX64" "KERNEL" "INITRD"; do
+            grep -qi "${required}" <<<"${ESP_LIST}"
+          done
+
+      - name: Run clang-tidy
+        run: |
+          mapfile -t ARCH_KERNEL_TIDY < <(find arch kernel -type f -name '*.c' 2>/dev/null | sort)
+          clang-tidy "${ARCH_KERNEL_TIDY[@]}" -- \
+            -std=c11 -ffreestanding -nostdlib -Ikernel/include -Iarch/x86_64/include
+          BOOT_TIDY=(
+            boot/src/elf_loader.c
+            boot/src/mmap_norm.c
+            boot/src/paging_builder.c
+            boot/src/efi_fs.c
+            boot/src/efi_gop.c
+            boot/src/efi_pe.c
+            boot/src/efi_mem.c
+            boot/src/efi_main.c
+          )
+          clang-tidy "${BOOT_TIDY[@]}" -- \
+            -std=c11 -ffreestanding -nostdlib -Iboot/include -Ikernel/include
+
+      - name: Run cppcheck
+        run: |
+          cppcheck --enable=warning,performance,portability --std=c11 \
+            --error-exitcode=1 --inline-suppr --suppress=missingIncludeSystem \
+            -Ikernel/include -Iboot/include -Iarch/x86_64/include \
+            kernel/src arch/x86_64 boot/src
+
+  test-host:
+    name: Host tests (ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make
+
+      - name: Run host unit and integration tests
+        run: make test-host
+
+  fuzz:
+    name: Fuzzing (libFuzzer + ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make
+
+      - name: Run libFuzzer smoke suite
+        run: FUZZ_SECONDS=15 make fuzz
+
+  boot-qemu:
+    name: Boot test (QEMU + OVMF)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build and QEMU/OVMF dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld nasm make dosfstools mtools qemu-system-x86 ovmf
+
+      - name: Build images
+        run: make kernel boot esp esp-test
+
+      - name: Boot in QEMU/OVMF
+        run: ./scripts/run-qemu-test.sh | tee qemu-boot.log
+
+      - name: Publish serial boot log summary
+        if: always()
+        run: |
+          if [ -f qemu-boot.log ]; then
+            {
+              echo "### QEMU/OVMF Boot Check"
+              echo '```text'
+              cat qemu-boot.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ft-kernel-images
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            build/kernel.elf
+            build/BOOTX64.EFI
+            build/esp.img
+            qemu-boot.log
+
+  perf-deterministic:
+    name: eq-perf (Cachegrind deterministic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install profiling dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make valgrind python3
+
+      - name: Run deterministic eq-perf budgets
+        run: PERF_DETERMINISTIC_ONLY=1 ./scripts/run-perf.sh | tee perf-ci.log
+
+      - name: Publish eq-perf summary
+        if: always()
+        run: |
+          if [ -f perf-ci.log ]; then
+            {
+              echo "### eq-perf (deterministic Cachegrind)"
+              echo '```text'
+              cat perf-ci.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

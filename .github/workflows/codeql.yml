@@ -1,0 +1,56 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze C/C++
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld nasm make
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: +security-extended,security-and-quality
+
+      - name: Build kernel, host tests and boot sources for extraction
+        run: |
+          make kernel test-host
+          mkdir -p "$RUNNER_TEMP/codeql-efi"
+          for src in boot/src/*.c; do
+            clang -std=c11 -O2 -ffreestanding -fno-builtin -fno-strict-aliasing \
+              -Iboot/include -Ikernel/include -c "$src" \
+              -o "$RUNNER_TEMP/codeql-efi/$(basename "$src").o"
+          done
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:c-cpp
