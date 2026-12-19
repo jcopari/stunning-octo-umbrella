@@ -12,6 +12,8 @@ extern arch_exception_dispatch
 extern arch_df_test_armed
 global arch_trigger_de_test
 global arch_de_test_resume
+global arch_probe_guard_read
+global arch_probe_guard_resume
 %endif
 
 ; void arch_load_gdt(const DescTableReg *gdtr)
@@ -48,6 +50,11 @@ arch_trigger_de_test:
     xor ecx, ecx
     div ecx
 arch_de_test_resume:
+    ret
+
+arch_probe_guard_read:
+    mov rax, [rdi]
+arch_probe_guard_resume:
     ret
 %endif
 

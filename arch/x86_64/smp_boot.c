@@ -3,7 +3,6 @@
 #include "arch_init.h"
 #include "boot_info.h"
 #include "cpu_local.h"
-#include "desc_tables.h"
 #include "hal_apic.h"
 #include "kprintf.h"
 
@@ -92,6 +91,8 @@ static void init_cpu_local_slot(uint32_t cpu_id, uint32_t lapic_id, uint64_t stk
         .online = 1U,
     };
     arch_wrmsr(ARCH_MSR_IA32_GS_BASE, (uint64_t)(uintptr_t)cpu);
+    arch_pat_init_cpu();
+    arch_smp_record_online(cpu_id, lapic_id, arch_pat_verify_cpu());
 }
 
 static void record_cpu_gs(uint32_t cpu_id) {
@@ -270,30 +271,4 @@ bool arch_smp_verify_gs_distinct(void) {
         }
     }
     return true;
-}
-
-bool arch_smp_stack_bounds(uint64_t rbp, uint64_t *min_out, uint64_t *max_out) {
-    if (min_out == NULL || max_out == NULL) {
-        return false;
-    }
-    CpuLocal *cpu = hal_cpu_local_get();
-    if (cpu == NULL) {
-        return false;
-    }
-    if (rbp >= cpu->kernel_stack_base && rbp < cpu->kernel_stack_top) {
-        *min_out = cpu->kernel_stack_base;
-        *max_out = cpu->kernel_stack_top;
-        return true;
-    }
-    static const uint8_t ists[2] = {TSS_IST_DF, TSS_IST_NMI};
-    for (uint32_t i = 0U; i < 2U; ++i) {
-        uint64_t bot = UINT64_C(0);
-        uint64_t top = UINT64_C(0);
-        if (arch_ist_bounds_for_cpu(cpu->cpu_id, ists[i], &bot, &top) && rbp >= bot && rbp < top) {
-            *min_out = bot;
-            *max_out = top;
-            return true;
-        }
-    }
-    return false;
 }

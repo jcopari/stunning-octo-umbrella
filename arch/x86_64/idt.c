@@ -24,11 +24,16 @@ static bool g_idt_loaded = false;
 #ifdef KERNEL_TEST_EXIT
 extern char arch_de_test_resume[];
 extern void arch_trigger_de_test(void);
+extern char arch_probe_guard_resume[];
+extern void arch_probe_guard_read(uint64_t addr);
 
 uint64_t arch_df_test_armed = 0U;
 static volatile bool g_de_test_armed = false;
 static volatile bool g_de_ok = false;
 static volatile bool g_df_ist1_ok = false;
+static volatile bool g_pf_guard_armed = false;
+static volatile uint64_t g_pf_guard_addr = 0U;
+static volatile bool g_pf_guard_ok = false;
 #endif
 
 static uint8_t ist_for_vector(uint32_t vector) {
@@ -107,8 +112,16 @@ static void handle_double_fault(TrapFrame *tf) {
     kpanic("exception: #DF double fault");
 }
 
-static void handle_page_fault(const TrapFrame *tf) {
+static void handle_page_fault(TrapFrame *tf) {
     uint64_t cr2 = arch_read_cr2();
+#ifdef KERNEL_TEST_EXIT
+    if (g_pf_guard_armed && cr2 == g_pf_guard_addr) {
+        g_pf_guard_ok = true;
+        g_pf_guard_armed = false;
+        tf->rip = (uint64_t)(uintptr_t)arch_probe_guard_resume;
+        return;
+    }
+#endif
     uint64_t ec = tf->error_code;
     kprintf_emergency("#PF cr2=0x%016lx rip=0x%016lx flags[P=%u W=%u U=%u R=%u I=%u]\n",
                       (unsigned long)cr2, (unsigned long)tf->rip, (unsigned)(ec & 1U),
@@ -152,6 +165,10 @@ void arch_exception_dispatch(TrapFrame *tf) {
         arch_apic_timer_irq_handler();
         return;
     }
+    if (tf->vector == IRQ_VEC_TLB_SHOOTDOWN) {
+        arch_tlb_shootdown_irq_handler();
+        return;
+    }
     if (tf->vector == IRQ_VEC_APIC_SPURIOUS) {
         /* Spurious APIC interrupt: nao enviar EOI. */
         return;
@@ -174,5 +191,14 @@ bool arch_run_df_ist1_test(void) {
     __asm__ volatile("int $8");
     arch_df_test_armed = 0U;
     return g_df_ist1_ok;
+}
+
+bool arch_run_guard_pf_test(uint64_t guard_addr) {
+    g_pf_guard_ok = false;
+    g_pf_guard_addr = guard_addr;
+    g_pf_guard_armed = true;
+    arch_probe_guard_read(guard_addr);
+    g_pf_guard_armed = false;
+    return g_pf_guard_ok;
 }
 #endif
