@@ -55,7 +55,7 @@ BOOT_OBJS := \
     $(BUILD_DIR)/boot/handover.obj
 
 HOST_CFLAGS := -std=c11 -Wall -Wextra -Werror -g -O1 -Ikernel/include
-HOST_BOOT_CFLAGS := $(HOST_CFLAGS) -Iboot/include
+HOST_BOOT_CFLAGS := $(HOST_CFLAGS) -fno-strict-aliasing -Iboot/include
 HOST_SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 PERF_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -fno-strict-aliasing \
     -mno-mmx -mno-sse -mno-sse2 -Ikernel/include
@@ -183,6 +183,14 @@ perf-build:
 	$(CC) $(PERF_HARNESS_CFLAGS) -fno-builtin \
 	    $(BUILD_DIR)/perf/bench_klib.o $(BUILD_DIR)/perf/klib.o $(BUILD_DIR)/perf/boot_info.o \
 	    -o $(BUILD_DIR)/perf/bench_klib
+	$(CC) $(PERF_CFLAGS) -Iboot/include -c boot/src/elf_loader.c -o $(BUILD_DIR)/perf/elf_loader.o
+	$(CC) $(PERF_CFLAGS) -Iboot/include -c boot/src/mmap_norm.c -o $(BUILD_DIR)/perf/mmap_norm.o
+	$(CC) $(PERF_CFLAGS) -Iboot/include -c boot/src/paging_builder.c -o $(BUILD_DIR)/perf/paging_builder.o
+	$(CC) $(PERF_HARNESS_CFLAGS) -Iboot/include -c perf/bench_boot.c -o $(BUILD_DIR)/perf/bench_boot.o
+	$(CC) $(PERF_HARNESS_CFLAGS) -Iboot/include \
+	    $(BUILD_DIR)/perf/bench_boot.o $(BUILD_DIR)/perf/elf_loader.o \
+	    $(BUILD_DIR)/perf/mmap_norm.o $(BUILD_DIR)/perf/paging_builder.o \
+	    -o $(BUILD_DIR)/perf/bench_boot
 
 perf: perf-build
 	./scripts/run-perf.sh

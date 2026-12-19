@@ -149,13 +149,19 @@ def check_budgets(
 
 def main() -> int:
     if len(sys.argv) < 5:
-        print("uso: check_budget.py <bench.out> <perf.csv> <cachegrind.log> <budget.json> [--record-json]")
+        print("uso: check_budget.py <bench.out> <perf.csv> <cachegrind.log> <budget.json> [--record-json | --section NAME]")
         return 2
     bench = parse_bench(Path(sys.argv[1]))
     perf = parse_perf_stat(Path(sys.argv[2]))
     cg = parse_cachegrind(Path(sys.argv[3]))
     budget_path = Path(sys.argv[4])
     record_json = len(sys.argv) > 5 and sys.argv[5] == "--record-json"
+    section = None
+    if len(sys.argv) > 5 and sys.argv[5] == "--section":
+        if len(sys.argv) < 7 or not sys.argv[6]:
+            print("ERRO: flag --section exige nome da secao.")
+            return 2
+        section = sys.argv[6]
 
     print_summary(bench, perf, cg)
     if record_json:
@@ -169,13 +175,19 @@ def main() -> int:
         return 0
 
     budget = json.loads(budget_path.read_text(encoding="utf-8"))
+    if section is not None:
+        if section not in budget:
+            print(f"\nFAIL [eq-perf budget]: secao '{section}' ausente em {budget_path}.")
+            return 1
+        budget = budget[section]
     failures = check_budgets(budget, bench, cg)
+    label = f" ({section})" if section else ""
     if failures:
-        print("\nFAIL [eq-perf budget]:")
+        print(f"\nFAIL [eq-perf budget{label}]:")
         for f in failures:
             print(f"  - {f}")
         return 1
-    print("\nPASS [eq-perf budget]: todas as metricas dentro do orcamento.")
+    print(f"\nPASS [eq-perf budget{label}]: todas as metricas dentro do orcamento.")
     return 0
 
 
