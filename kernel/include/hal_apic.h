@@ -17,6 +17,7 @@ uint32_t hal_lapic_id(void);
 void hal_lapic_eoi(void);
 void hal_lapic_send_init(uint32_t apic_id);
 void hal_lapic_send_sipi(uint32_t apic_id, uint8_t vector_page);
+void hal_lapic_send_ipi(uint32_t apic_id, uint8_t vector);
 bool hal_apic_timer_init_bsp(uint32_t hz);
 void hal_apic_timer_init_ap(void);
 CpuLocal *hal_cpu_local_get(void);
