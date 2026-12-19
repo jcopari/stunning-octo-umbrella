@@ -11,17 +11,25 @@
 #define UART_TX_GUARD 100000U
 
 static _Atomic uint32_t g_serial_lock = 0U;
+static uint64_t g_serial_saved_rflags = 0U;
 
 static void serial_lock(void *ctx) {
     (void)ctx;
+    uint64_t rflags = arch_read_rflags();
+    arch_cli();
     while (atomic_exchange_explicit(&g_serial_lock, 1U, memory_order_acquire) != 0U) {
-        __asm__ volatile("pause");
+        arch_pause();
     }
+    g_serial_saved_rflags = rflags;
 }
 
 static void serial_unlock(void *ctx) {
     (void)ctx;
+    uint64_t saved = g_serial_saved_rflags;
     atomic_store_explicit(&g_serial_lock, 0U, memory_order_release);
+    if ((saved & ARCH_RFLAGS_IF) != UINT64_C(0)) {
+        arch_sti();
+    }
 }
 
 static void serial_put_byte(uint8_t byte) {
