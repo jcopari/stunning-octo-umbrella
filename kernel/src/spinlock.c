@@ -1,0 +1,71 @@
+#include "spinlock.h"
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+static const SpinlockHalOps *g_hal = NULL;
+
+void spinlock_set_hal(const SpinlockHalOps *ops) {
+    g_hal = ops;
+}
+
+void spinlock_init(TicketSpinlock *lock) {
+    if (lock == NULL) {
+        return;
+    }
+    atomic_init(&lock->next, 0U);
+    atomic_init(&lock->serving, 0U);
+}
+
+void spinlock_lock(TicketSpinlock *lock) {
+    if (lock == NULL) {
+        return;
+    }
+    uint32_t my_ticket = atomic_fetch_add_explicit(&lock->next, 1U, memory_order_relaxed);
+    while (atomic_load_explicit(&lock->serving, memory_order_acquire) != my_ticket) {
+        if (g_hal != NULL && g_hal->cpu_relax != NULL) {
+            g_hal->cpu_relax(g_hal->ctx);
+        }
+    }
+}
+
+bool spinlock_trylock(TicketSpinlock *lock) {
+    if (lock == NULL) {
+        return false;
+    }
+    uint32_t cur = atomic_load_explicit(&lock->serving, memory_order_acquire);
+    return atomic_compare_exchange_strong_explicit(&lock->next, &cur, cur + 1U,
+                                                   memory_order_acquire, memory_order_relaxed);
+}
+
+void spinlock_unlock(TicketSpinlock *lock) {
+    if (lock == NULL) {
+        return;
+    }
+    uint32_t cur = atomic_load_explicit(&lock->serving, memory_order_relaxed);
+    atomic_store_explicit(&lock->serving, cur + 1U, memory_order_release);
+}
+
+uint64_t spinlock_lock_irqsave(TicketSpinlock *lock) {
+    if (lock == NULL) {
+        return 0U;
+    }
+    uint64_t flags = 0U;
+    if (g_hal != NULL && g_hal->irq_save_disable != NULL) {
+        flags = g_hal->irq_save_disable(g_hal->ctx);
+    }
+    spinlock_lock(lock);
+    return flags;
+}
+
+void spinlock_unlock_irqrestore(TicketSpinlock *lock, uint64_t flags) {
+    if (lock == NULL) {
+        return;
+    }
+    spinlock_unlock(lock);
+    if (g_hal != NULL && g_hal->irq_restore != NULL) {
+        g_hal->irq_restore(g_hal->ctx, flags);
+    }
+}
