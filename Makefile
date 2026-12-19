@@ -30,6 +30,11 @@ KERNEL_C_SRCS := \
     kernel/src/desc_tables.c \
     kernel/src/acpi_madt.c \
     kernel/src/cpu_local.c \
+    kernel/src/spinlock.c \
+    kernel/src/pmm_buddy.c \
+    kernel/src/vmm.c \
+    kernel/src/slab.c \
+    kernel/src/kstack.c \
     kernel/src/ubsan.c \
     kernel/src/kmain.c \
     arch/x86_64/serial.c \
@@ -39,7 +44,12 @@ KERNEL_C_SRCS := \
     arch/x86_64/pic8259.c \
     arch/x86_64/lapic.c \
     arch/x86_64/apic_timer.c \
+    arch/x86_64/pat.c \
+    arch/x86_64/tlb_shootdown.c \
+    arch/x86_64/smp_info.c \
     arch/x86_64/smp_boot.c \
+    arch/x86_64/mem_init.c \
+    arch/x86_64/mem_selftest.c \
     arch/x86_64/boot_check.c
 KERNEL_ASM_SRCS := \
     arch/x86_64/entry.asm \
@@ -195,6 +205,20 @@ test-host:
 	    tests/test_acpi_madt.c kernel/src/acpi_madt.c -o $(BUILD_DIR)/tests/test_acpi_madt
 	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
 	    tests/test_cpu_local.c kernel/src/cpu_local.c -o $(BUILD_DIR)/tests/test_cpu_local
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) -pthread \
+	    tests/test_spinlock.c kernel/src/spinlock.c -o $(BUILD_DIR)/tests/test_spinlock
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_pmm_buddy.c kernel/src/pmm_buddy.c kernel/src/spinlock.c \
+	    -o $(BUILD_DIR)/tests/test_pmm_buddy
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_vmm.c kernel/src/vmm.c kernel/src/spinlock.c \
+	    -o $(BUILD_DIR)/tests/test_vmm
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_slab.c kernel/src/slab.c kernel/src/spinlock.c \
+	    -o $(BUILD_DIR)/tests/test_slab
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_kstack.c kernel/src/kstack.c kernel/src/vmm.c kernel/src/spinlock.c \
+	    -o $(BUILD_DIR)/tests/test_kstack
 	./$(BUILD_DIR)/tests/test_memory_map
 	./$(BUILD_DIR)/tests/test_boot_info
 	./$(BUILD_DIR)/tests/test_klib
@@ -209,6 +233,11 @@ test-host:
 	./$(BUILD_DIR)/tests/test_kpanic_unwind
 	./$(BUILD_DIR)/tests/test_acpi_madt
 	./$(BUILD_DIR)/tests/test_cpu_local
+	./$(BUILD_DIR)/tests/test_spinlock
+	./$(BUILD_DIR)/tests/test_pmm_buddy
+	./$(BUILD_DIR)/tests/test_vmm
+	./$(BUILD_DIR)/tests/test_slab
+	./$(BUILD_DIR)/tests/test_kstack
 	./tests/test_arch_isolation.sh
 
 fuzz:
