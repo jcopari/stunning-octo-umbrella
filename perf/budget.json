@@ -52,5 +52,20 @@
       "max_ir": 547000000,
       "max_mispredicts": 4680000
     }
+  },
+  "etapa_2b": {
+    "description": "Orcamento pos-otimizacao da Sub-etapa 2B (acpi_madt XSDT/MADT parser).",
+    "benchmarks": {
+      "acpi_parse_madt_4cpu": { "max_median_ns": 55.0 },
+      "acpi_parse_madt_16cpu": { "max_median_ns": 115.0 },
+      "acpi_parse_madt_64cpu": { "max_median_ns": 285.0 }
+    },
+    "cachegrind": {
+      "max_d1_miss_rate_pct": 0.2,
+      "max_ll_miss_rate_pct": 0.1,
+      "max_branch_mispredict_rate_pct": 3.8,
+      "max_ir": 453000000,
+      "max_mispredicts": 2800000
+    }
   }
 }
