@@ -1,0 +1,295 @@
+#include "slab.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "spinlock.h"
+
+#define SLAB_PAGE_SIZE UINT64_C(4096)
+#define SLAB_PAGE_MASK (SLAB_PAGE_SIZE - 1U)
+#define SLAB_MAX_ORDER 10U
+
+static const uint32_t k_class_sizes[SLAB_NUM_CLASSES] = {
+    16U, 32U, 64U, 128U, 256U, 512U, 1024U, 2048U,
+};
+
+static SlabAllocator *g_global_slab = NULL;
+
+static uint32_t class_for_size(size_t size) {
+    for (uint32_t i = 0U; i < SLAB_NUM_CLASSES; ++i) {
+        if (size <= k_class_sizes[i]) {
+            return i;
+        }
+    }
+    return SLAB_NUM_CLASSES;
+}
+
+static void list_push_front(SlabPageHeader **head, SlabPageHeader *node) {
+    node->prev = NULL;
+    node->next = *head;
+    if (*head != NULL) {
+        (*head)->prev = node;
+    }
+    *head = node;
+}
+
+static void list_remove(SlabPageHeader **head, SlabPageHeader *node) {
+    SlabPageHeader **prev_link = (node->prev != NULL) ? &node->prev->next : head;
+    *prev_link = node->next;
+    if (node->next != NULL) {
+        node->next->prev = node->prev;
+    }
+    node->prev = NULL;
+    node->next = NULL;
+}
+
+static void add_page_stats(SlabAllocator *alloc, uint64_t alloc_inc, uint64_t free_inc) {
+    spinlock_lock(&alloc->large_lock);
+    alloc->pages_allocated += alloc_inc;
+    alloc->pages_freed += free_inc;
+    spinlock_unlock(&alloc->large_lock);
+}
+
+static void init_slab_freelist(SlabPageHeader *hdr, uint32_t obj_size) {
+    uint8_t *base = (uint8_t *)hdr + sizeof(SlabPageHeader);
+    void *head = NULL;
+    for (uint16_t i = hdr->capacity; i > 0U; --i) {
+        uint8_t *slot = base + ((size_t)(i - 1U) * (size_t)obj_size);
+        *(void **)(void *)slot = head;
+        head = slot;
+    }
+    hdr->free_head = head;
+}
+
+static SlabPageHeader *alloc_slab_page(SlabAllocator *alloc, uint32_t class_idx) {
+    void *page = alloc->ops->alloc_pages(alloc->ops->ctx, 0U);
+    if (page == NULL) {
+        return NULL;
+    }
+    uint32_t obj_size = k_class_sizes[class_idx];
+    SlabPageHeader *hdr = (SlabPageHeader *)page;
+    *hdr = (SlabPageHeader){
+        .magic = SLAB_PAGE_MAGIC,
+        .class_idx = (uint16_t)class_idx,
+        .capacity = (uint16_t)((SLAB_PAGE_SIZE - sizeof(SlabPageHeader)) / obj_size),
+    };
+    init_slab_freelist(hdr, obj_size);
+    add_page_stats(alloc, 1U, 0U);
+    return hdr;
+}
+
+static void *pop_slot(SlabClass *cls) {
+    SlabPageHeader *hdr = cls->partial;
+    void *slot = hdr->free_head;
+    if (slot == NULL) {
+        return NULL;
+    }
+    hdr->free_head = *(void **)slot;
+    size_t rel = (size_t)((uint8_t *)slot - (uint8_t *)hdr) - sizeof(SlabPageHeader);
+    uint16_t idx = (uint16_t)(rel / cls->obj_size);
+    hdr->alloc_bitmap[idx >> 6U] |= (UINT64_C(1) << (idx & 63U));
+    hdr->in_use += 1U;
+    cls->active_objects += 1U;
+    if (hdr->in_use == hdr->capacity) {
+        list_remove(&cls->partial, hdr);
+        list_push_front(&cls->full, hdr);
+    }
+    return slot;
+}
+
+static void *slab_alloc_small(SlabAllocator *alloc, uint32_t class_idx) {
+    SlabClass *cls = &alloc->classes[class_idx];
+    spinlock_lock(&cls->lock);
+    if (cls->partial == NULL) {
+        spinlock_unlock(&cls->lock);
+        SlabPageHeader *fresh = alloc_slab_page(alloc, class_idx);
+        if (fresh == NULL) {
+            return NULL;
+        }
+        spinlock_lock(&cls->lock);
+        list_push_front(&cls->partial, fresh);
+        cls->active_slabs += 1U;
+    }
+    void *slot = pop_slot(cls);
+    spinlock_unlock(&cls->lock);
+    return slot;
+}
+
+static bool order_for_bytes(size_t total, uint32_t *out_order) {
+    for (uint32_t order = 0U; order <= SLAB_MAX_ORDER; ++order) {
+        if ((uint64_t)total <= (SLAB_PAGE_SIZE << order)) {
+            *out_order = order;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void *slab_alloc_large(SlabAllocator *alloc, size_t size) {
+    uint32_t order = 0U;
+    if (size > (SIZE_MAX - sizeof(SlabPageHeader)) ||
+        !order_for_bytes(sizeof(SlabPageHeader) + size, &order)) {
+        return NULL;
+    }
+    void *page = alloc->ops->alloc_pages(alloc->ops->ctx, order);
+    if (page == NULL) {
+        return NULL;
+    }
+    SlabPageHeader *hdr = (SlabPageHeader *)page;
+    *hdr = (SlabPageHeader){
+        .magic = SLAB_LARGE_MAGIC,
+        .in_use = 1U,
+        .capacity = 1U,
+        .order = (uint16_t)order,
+    };
+    spinlock_lock(&alloc->large_lock);
+    alloc->large_allocs += 1U;
+    alloc->pages_allocated += (UINT64_C(1) << order);
+    spinlock_unlock(&alloc->large_lock);
+    return (uint8_t *)page + sizeof(SlabPageHeader);
+}
+
+static SlabError slab_free_large(SlabAllocator *alloc, SlabPageHeader *hdr, size_t offset) {
+    if (offset != sizeof(SlabPageHeader)) {
+        return SLAB_ERR_INVALID_PTR;
+    }
+    spinlock_lock(&alloc->large_lock);
+    if (hdr->in_use == 0U) {
+        spinlock_unlock(&alloc->large_lock);
+        return SLAB_ERR_DOUBLE_FREE;
+    }
+    uint32_t order = hdr->order;
+    hdr->in_use = 0U;
+    alloc->large_allocs -= 1U;
+    alloc->pages_freed += (UINT64_C(1) << order);
+    spinlock_unlock(&alloc->large_lock);
+    alloc->ops->free_pages(alloc->ops->ctx, hdr, order);
+    return SLAB_OK;
+}
+
+static bool validate_small_slot(const SlabPageHeader *hdr, uint32_t obj_size, void *ptr,
+                                uint16_t *out_idx) {
+    size_t offset = (size_t)((uintptr_t)ptr & (uintptr_t)SLAB_PAGE_MASK);
+    if (((uintptr_t)ptr & (uintptr_t)(SLAB_MIN_ALIGN - 1U)) != 0U ||
+        offset < sizeof(SlabPageHeader)) {
+        return false;
+    }
+    size_t rel = offset - sizeof(SlabPageHeader);
+    size_t idx = rel / obj_size;
+    if ((rel % obj_size) != 0U || idx >= hdr->capacity) {
+        return false;
+    }
+    *out_idx = (uint16_t)idx;
+    return true;
+}
+
+static SlabError release_empty_slab(SlabAllocator *alloc, SlabClass *cls, SlabPageHeader *hdr,
+                                    bool was_full) {
+    list_remove(was_full ? &cls->full : &cls->partial, hdr);
+    cls->active_slabs -= 1U;
+    spinlock_unlock(&cls->lock);
+    alloc->ops->free_pages(alloc->ops->ctx, hdr, 0U);
+    add_page_stats(alloc, 0U, 1U);
+    return SLAB_OK;
+}
+
+static SlabError slab_free_small(SlabAllocator *alloc, SlabPageHeader *hdr, void *ptr,
+                                 uint16_t class_idx) {
+    SlabClass *cls = &alloc->classes[class_idx];
+    spinlock_lock(&cls->lock);
+    uint16_t idx = 0U;
+    if (hdr->magic != SLAB_PAGE_MAGIC || hdr->class_idx != class_idx ||
+        !validate_small_slot(hdr, cls->obj_size, ptr, &idx)) {
+        spinlock_unlock(&cls->lock);
+        return SLAB_ERR_INVALID_PTR;
+    }
+    if (((hdr->alloc_bitmap[idx >> 6U] >> (idx & 63U)) & UINT64_C(1)) == 0U) {
+        spinlock_unlock(&cls->lock);
+        return SLAB_ERR_DOUBLE_FREE;
+    }
+    hdr->alloc_bitmap[idx >> 6U] &= ~(UINT64_C(1) << (idx & 63U));
+    *(void **)ptr = hdr->free_head;
+    hdr->free_head = ptr;
+    bool was_full = (hdr->in_use == hdr->capacity);
+    hdr->in_use -= 1U;
+    cls->active_objects -= 1U;
+    if (hdr->in_use == 0U) {
+        return release_empty_slab(alloc, cls, hdr, was_full);
+    }
+    if (was_full) {
+        list_remove(&cls->full, hdr);
+        list_push_front(&cls->partial, hdr);
+    }
+    spinlock_unlock(&cls->lock);
+    return SLAB_OK;
+}
+
+SlabError slab_init(SlabAllocator *alloc, const SlabPageOps *ops) {
+    if (alloc == NULL || ops == NULL || ops->alloc_pages == NULL || ops->free_pages == NULL) {
+        return SLAB_ERR_NULL;
+    }
+    *alloc = (SlabAllocator){.ops = ops, .initialized = true};
+    for (uint32_t i = 0U; i < SLAB_NUM_CLASSES; ++i) {
+        alloc->classes[i].obj_size = k_class_sizes[i];
+        spinlock_init(&alloc->classes[i].lock);
+    }
+    spinlock_init(&alloc->large_lock);
+    return SLAB_OK;
+}
+
+void *slab_alloc(SlabAllocator *alloc, size_t size) {
+    if (alloc == NULL || !alloc->initialized || size == 0U) {
+        return NULL;
+    }
+    uint32_t class_idx = class_for_size(size);
+    return (class_idx < SLAB_NUM_CLASSES) ? slab_alloc_small(alloc, class_idx)
+                                          : slab_alloc_large(alloc, size);
+}
+
+SlabError slab_free(SlabAllocator *alloc, void *ptr) {
+    if (alloc == NULL || ptr == NULL || !alloc->initialized) {
+        return SLAB_ERR_NULL;
+    }
+    size_t offset = (size_t)((uintptr_t)ptr & (uintptr_t)SLAB_PAGE_MASK);
+    SlabPageHeader *hdr = (SlabPageHeader *)(void *)((uint8_t *)ptr - offset);
+    if (hdr->magic == SLAB_LARGE_MAGIC) {
+        return slab_free_large(alloc, hdr, offset);
+    }
+    uint16_t class_idx = hdr->class_idx;
+    if (hdr->magic == SLAB_PAGE_MAGIC && class_idx < SLAB_NUM_CLASSES) {
+        return slab_free_small(alloc, hdr, ptr, class_idx);
+    }
+    return SLAB_ERR_INVALID_PTR;
+}
+
+void slab_get_stats(SlabAllocator *alloc, SlabStats *out) {
+    if (alloc == NULL || out == NULL || !alloc->initialized) {
+        return;
+    }
+    *out = (SlabStats){0};
+    for (uint32_t i = 0U; i < SLAB_NUM_CLASSES; ++i) {
+        SlabClass *cls = &alloc->classes[i];
+        spinlock_lock(&cls->lock);
+        out->active_slabs += cls->active_slabs;
+        out->active_objects += cls->active_objects;
+        spinlock_unlock(&cls->lock);
+    }
+    spinlock_lock(&alloc->large_lock);
+    out->large_allocs = alloc->large_allocs;
+    out->pages_allocated = alloc->pages_allocated;
+    out->pages_freed = alloc->pages_freed;
+    spinlock_unlock(&alloc->large_lock);
+}
+
+void slab_set_global(SlabAllocator *alloc) {
+    g_global_slab = alloc;
+}
+
+void *kmalloc(size_t size) {
+    return slab_alloc(g_global_slab, size);
+}
+
+void kfree(void *ptr) {
+    (void)slab_free(g_global_slab, ptr);
+}
