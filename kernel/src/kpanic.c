@@ -89,26 +89,33 @@ void kpanic_set_hal(const HalCpuOps *ops) {
     g_cpu_hal = ops;
 }
 
+static void kpanic_print_trace(void) {
+    uint64_t rips[KPANIC_MAX_FRAMES];
+    KpanicUnwindConfig cfg = {
+        .initial_rbp = g_cpu_hal->read_rbp(g_cpu_hal->ctx),
+        .stack_min = 0U,
+        .stack_max = 0U,
+        .max_frames = KPANIC_MAX_FRAMES,
+        .read_frame = direct_read_frame,
+        .ctx = NULL,
+    };
+    if (g_cpu_hal->stack_bounds != NULL &&
+        !g_cpu_hal->stack_bounds(g_cpu_hal->ctx, &cfg.stack_min, &cfg.stack_max)) {
+        cfg.stack_min = 0U;
+        cfg.stack_max = 0U;
+    }
+    size_t depth = kpanic_unwind(&cfg, rips, KPANIC_MAX_FRAMES);
+    for (size_t i = 0U; i < depth; ++i) {
+        kprintf_emergency("  #%02u: 0x%016lx\n", (unsigned)i, (unsigned long)rips[i]);
+    }
+}
+
 void kpanic(const char *msg) {
     /* Usa escrita sem lock para evitar deadlock caso o panico ocorra com g_serial_lock preso. */
     kprintf_emergency("\nKERNEL PANIC: %s\n", (msg != NULL) ? msg : "(no message)");
-
     if (g_cpu_hal != NULL && g_cpu_hal->read_rbp != NULL) {
-        uint64_t rips[KPANIC_MAX_FRAMES];
-        KpanicUnwindConfig cfg = {
-            .initial_rbp = g_cpu_hal->read_rbp(g_cpu_hal->ctx),
-            .stack_min = 0U,
-            .stack_max = 0U,
-            .max_frames = KPANIC_MAX_FRAMES,
-            .read_frame = direct_read_frame,
-            .ctx = NULL,
-        };
-        size_t depth = kpanic_unwind(&cfg, rips, KPANIC_MAX_FRAMES);
-        for (size_t i = 0U; i < depth; ++i) {
-            kprintf_emergency("  #%02u: 0x%016lx\n", (unsigned)i, (unsigned long)rips[i]);
-        }
+        kpanic_print_trace();
     }
-
     if (g_cpu_hal != NULL && g_cpu_hal->halt_all != NULL) {
         g_cpu_hal->halt_all(g_cpu_hal->ctx);
     }
