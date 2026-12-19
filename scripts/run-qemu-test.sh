@@ -105,11 +105,11 @@ if [[ "${EXIT_CODE}" -ne 33 ]]; then
     exit "${EXIT_CODE}"
 fi
 
-for token in "BOOT_CHECK" "EFER.NXE=1" "CR0.WP=1" "BOOT_INFO=OK"; do
+for token in "BOOT_CHECK" "EFER.NXE=1" "CR0.WP=1" "BOOT_INFO=OK" "GDT=OK" "IDT=OK" "DE=OK" "DF_IST1=OK"; do
     if ! grep -q "${token}" "${SERIAL_LOG}"; then
-        echo "FAIL [AC-1.10]: marcador serial obrigatorio ausente: ${token}" >&2
+        echo "FAIL [AC-2A.05]: marcador serial obrigatorio ausente: ${token}" >&2
         exit 1
     fi
 done
 
-echo "PASS [AC-1.10]: QEMU/OVMF OK (isa-debug-exit=33, NXE=1, WP=1, BOOT_INFO=OK)"
+echo "PASS [AC-2A.05]: QEMU/OVMF OK (isa-debug-exit=33, NXE=1, WP=1, BOOT_INFO=OK, GDT=OK, IDT=OK, DE=OK, DF_IST1=OK)"

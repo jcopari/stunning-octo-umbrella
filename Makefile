@@ -24,10 +24,19 @@ KERNEL_LDFLAGS := -T $(LINKER_SCRIPT) -nostdlib -z max-page-size=0x1000
 KERNEL_C_SRCS := \
     kernel/src/boot_info.c \
     kernel/src/klib.c \
+    kernel/src/kformat.c \
+    kernel/src/kprintf.c \
+    kernel/src/kpanic.c \
+    kernel/src/desc_tables.c \
     kernel/src/ubsan.c \
     kernel/src/kmain.c \
+    arch/x86_64/serial.c \
+    arch/x86_64/gdt.c \
+    arch/x86_64/idt.c \
     arch/x86_64/boot_check.c
-KERNEL_ASM_SRCS := arch/x86_64/entry.asm
+KERNEL_ASM_SRCS := \
+    arch/x86_64/entry.asm \
+    arch/x86_64/isr.asm
 
 KERNEL_OBJS := \
     $(patsubst %.c,$(BUILD_DIR)/%.o,$(KERNEL_C_SRCS)) \
@@ -96,7 +105,7 @@ $(BUILD_DIR)/test-objs/%.o: %.c
 
 $(BUILD_DIR)/test-objs/%.o: %.asm
 	@mkdir -p $(dir $@)
-	$(AS) $(KERNEL_ASFLAGS) $< -o $@
+	$(AS) $(KERNEL_ASFLAGS) -DKERNEL_TEST_EXIT $< -o $@
 
 $(KERNEL_TEST_ELF): $(KERNEL_TEST_OBJS) $(LINKER_SCRIPT)
 	@mkdir -p $(BUILD_DIR)
@@ -167,6 +176,13 @@ test-host:
 	    tests/test_boot_integration.c boot/src/elf_loader.c boot/src/mmap_norm.c \
 	    boot/src/paging_builder.c kernel/src/boot_info.c \
 	    -o $(BUILD_DIR)/tests/test_boot_integration
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_kformat.c kernel/src/kformat.c -o $(BUILD_DIR)/tests/test_kformat
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_desc_tables.c kernel/src/desc_tables.c -o $(BUILD_DIR)/tests/test_desc_tables
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_kpanic_unwind.c kernel/src/kpanic.c kernel/src/kprintf.c kernel/src/kformat.c \
+	    -o $(BUILD_DIR)/tests/test_kpanic_unwind
 	./$(BUILD_DIR)/tests/test_memory_map
 	./$(BUILD_DIR)/tests/test_boot_info
 	./$(BUILD_DIR)/tests/test_klib
@@ -176,6 +192,9 @@ test-host:
 	./$(BUILD_DIR)/tests/test_boot_mmap
 	./$(BUILD_DIR)/tests/test_boot_paging
 	./$(BUILD_DIR)/tests/test_boot_integration
+	./$(BUILD_DIR)/tests/test_kformat
+	./$(BUILD_DIR)/tests/test_desc_tables
+	./$(BUILD_DIR)/tests/test_kpanic_unwind
 	./tests/test_arch_isolation.sh
 
 fuzz:

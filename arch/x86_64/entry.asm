@@ -4,6 +4,7 @@ default rel
 section .text.boot
 global _start
 extern kmain
+extern arch_early_init
 extern arch_post_kmain_check
 
 ; Ponto de entrada do kernel higher-half (System V AMD64 ABI).
@@ -16,7 +17,12 @@ _start:
     and rsp, -16
     xor rbp, rbp
 
+    ; Preserva BootInfo * (rdi) em registrador callee-saved durante init early.
+    mov rbx, rdi
+    call arch_early_init
+
     ; kmain recebe const BootInfo *info em rdi.
+    mov rdi, rbx
     call kmain
 
     ; Passa BootInfoError (eax) para checagem arquitetural pos-kmain.

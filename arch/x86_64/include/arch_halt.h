@@ -23,35 +23,10 @@ static inline void arch_outl(uint16_t port, uint32_t value) {
     __asm__ volatile("outl %0, %1" : : "a"(value), "Nd"(port));
 }
 
-static inline void arch_serial_init(void) {
-    arch_outb((uint16_t)(ARCH_COM1_PORT + 1U), 0x00U);
-    arch_outb((uint16_t)(ARCH_COM1_PORT + 3U), 0x80U);
-    arch_outb((uint16_t)(ARCH_COM1_PORT + 0U), 0x03U);
-    arch_outb((uint16_t)(ARCH_COM1_PORT + 1U), 0x00U);
-    arch_outb((uint16_t)(ARCH_COM1_PORT + 3U), 0x03U);
-    arch_outb((uint16_t)(ARCH_COM1_PORT + 2U), 0xC7U);
-    arch_outb((uint16_t)(ARCH_COM1_PORT + 4U), 0x0BU);
-}
-
-static inline void arch_serial_write_char(char ch) {
-    uint32_t guard = 100000U;
-    while (((arch_inb((uint16_t)(ARCH_COM1_PORT + 5U)) & 0x20U) == 0U) && guard > 0U) {
-        guard--;
-    }
-    arch_outb(ARCH_COM1_PORT, (uint8_t)ch);
-}
-
-static inline void arch_serial_write_str(const char *str) {
-    if (str == 0) {
-        return;
-    }
-    while (*str != '\0') {
-        if (*str == '\n') {
-            arch_serial_write_char('\r');
-        }
-        arch_serial_write_char(*str);
-        str++;
-    }
+static inline uint64_t arch_read_cr2(void) {
+    uint64_t val = 0;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(val));
+    return val;
 }
 
 static inline uint64_t arch_read_cr0(void) {
