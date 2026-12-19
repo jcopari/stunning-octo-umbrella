@@ -118,16 +118,18 @@ def check_budgets(
     budget: dict,
     bench: dict[str, dict[str, float]],
     cg: dict[str, float],
+    deterministic_only: bool = False,
 ) -> list[str]:
     failures: list[str] = []
-    for name, limits in budget.get("benchmarks", {}).items():
-        if name not in bench:
-            failures.append(f"benchmark ausente: {name}")
-            continue
-        actual_ns = bench[name]["median_ns"]
-        max_ns = limits.get("max_median_ns")
-        if max_ns is not None and actual_ns > max_ns:
-            failures.append(f"{name}: median_ns={actual_ns:.3f} > max_median_ns={max_ns:.3f}")
+    if not deterministic_only:
+        for name, limits in budget.get("benchmarks", {}).items():
+            if name not in bench:
+                failures.append(f"benchmark ausente: {name}")
+                continue
+            actual_ns = bench[name]["median_ns"]
+            max_ns = limits.get("max_median_ns")
+            if max_ns is not None and actual_ns > max_ns:
+                failures.append(f"{name}: median_ns={actual_ns:.3f} > max_median_ns={max_ns:.3f}")
     cg_limits = budget.get("cachegrind", {})
     for metric, limit_key in (
         ("d1_miss_rate", "max_d1_miss_rate_pct"),
@@ -147,47 +149,69 @@ def check_budgets(
     return failures
 
 
+def parse_extra_flags(extra: list[str]) -> tuple[bool, bool, str | None] | None:
+    record_json = False
+    deterministic_only = False
+    section: str | None = None
+    i = 0
+    while i < len(extra):
+        arg = extra[i]
+        if arg == "--record-json":
+            record_json = True
+        elif arg == "--deterministic-only":
+            deterministic_only = True
+        elif arg == "--section":
+            if i + 1 >= len(extra) or not extra[i + 1] or extra[i + 1].startswith("--"):
+                print("ERRO: flag --section exige nome da secao.")
+                return None
+            section = extra[i + 1]
+            i += 1
+        else:
+            print(f"ERRO: flag desconhecida: {arg}")
+            return None
+        i += 1
+    return record_json, deterministic_only, section
+
+
 def main() -> int:
     if len(sys.argv) < 5:
-        print("uso: check_budget.py <bench.out> <perf.csv> <cachegrind.log> <budget.json> [--record-json | --section NAME]")
+        print(
+            "uso: check_budget.py <bench.out> <perf.csv> <cachegrind.log> <budget.json> "
+            "[--record-json | --section NAME] [--deterministic-only]"
+        )
         return 2
+    parsed = parse_extra_flags(sys.argv[5:])
+    if parsed is None:
+        return 2
+    record_json, deterministic_only, section = parsed
     bench = parse_bench(Path(sys.argv[1]))
     perf = parse_perf_stat(Path(sys.argv[2]))
     cg = parse_cachegrind(Path(sys.argv[3]))
     budget_path = Path(sys.argv[4])
-    record_json = len(sys.argv) > 5 and sys.argv[5] == "--record-json"
-    section = None
-    if len(sys.argv) > 5 and sys.argv[5] == "--section":
-        if len(sys.argv) < 7 or not sys.argv[6]:
-            print("ERRO: flag --section exige nome da secao.")
-            return 2
-        section = sys.argv[6]
-
     print_summary(bench, perf, cg)
     if record_json:
         payload = {"bench": bench, "perf_stat": perf, "cachegrind": cg}
         budget_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         print(f"\nSnapshot salvo em {budget_path}")
         return 0
-
     if not budget_path.exists():
         print(f"\nAVISO: {budget_path} ausente (sem validacao de orcamento).")
         return 0
-
     budget = json.loads(budget_path.read_text(encoding="utf-8"))
     if section is not None:
         if section not in budget:
             print(f"\nFAIL [eq-perf budget]: secao '{section}' ausente em {budget_path}.")
             return 1
         budget = budget[section]
-    failures = check_budgets(budget, bench, cg)
+    failures = check_budgets(budget, bench, cg, deterministic_only=deterministic_only)
     label = f" ({section})" if section else ""
+    mode = " [deterministic-only]" if deterministic_only else ""
     if failures:
-        print(f"\nFAIL [eq-perf budget{label}]:")
+        print(f"\nFAIL [eq-perf budget{label}{mode}]:")
         for f in failures:
             print(f"  - {f}")
         return 1
-    print(f"\nPASS [eq-perf budget{label}]: todas as metricas dentro do orcamento.")
+    print(f"\nPASS [eq-perf budget{label}{mode}]: todas as metricas dentro do orcamento.")
     return 0
 
 
