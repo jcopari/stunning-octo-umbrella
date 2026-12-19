@@ -20,9 +20,11 @@ def parse_bench(path: Path) -> dict[str, dict[str, float]]:
 
 
 def parse_perf_stat(path: Path) -> dict[str, float]:
-    metrics: dict[str, float] = {}
+    core: dict[str, float] = {}
+    atom: dict[str, float] = {}
+    generic: dict[str, float] = {}
     if not path.exists():
-        return metrics
+        return core
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#"):
             continue
@@ -36,11 +38,23 @@ def parse_perf_stat(path: Path) -> dict[str, float]:
             val = float(val_str)
         except ValueError:
             continue
-        # Em CPUs hibridas Intel (cpu_core / cpu_atom), soma ou prefere cpu_core.
-        short = re.sub(r"^cpu_(core|atom)/([^/]+)/.*$", r"\2", event)
-        if "cpu_atom/" in event and short in metrics:
-            continue
-        metrics[short] = metrics.get(short, 0.0) + val
+        # Em PMU hibrido Intel (cpu_core / cpu_atom), evita double-counting independente da ordem.
+        if event.startswith("cpu_core/"):
+            short = re.sub(r"^cpu_core/([^/]+)/.*$", r"\1", event)
+            core[short] = val
+        elif event.startswith("cpu_atom/"):
+            short = re.sub(r"^cpu_atom/([^/]+)/.*$", r"\1", event)
+            atom[short] = val
+        else:
+            generic[event] = val
+    metrics: dict[str, float] = {}
+    for key in set(core) | set(generic) | set(atom):
+        if key in core:
+            metrics[key] = core[key]
+        elif key in generic:
+            metrics[key] = generic[key]
+        else:
+            metrics[key] = atom[key]
     cycles = metrics.get("cycles", 0.0)
     insns = metrics.get("instructions", 0.0)
     if cycles > 0 and insns > 0:
@@ -123,7 +137,12 @@ def check_budgets(
         ("mispredicts", "max_mispredicts"),
     ):
         max_val = cg_limits.get(limit_key)
-        if max_val is not None and metric in cg and cg[metric] > max_val:
+        if max_val is None:
+            continue
+        if metric not in cg:
+            failures.append(f"cachegrind.{metric} ausente (exigido por {limit_key})")
+            continue
+        if cg[metric] > max_val:
             failures.append(f"cachegrind.{metric}={cg[metric]:.2f} > {limit_key}={max_val}")
     return failures
 
