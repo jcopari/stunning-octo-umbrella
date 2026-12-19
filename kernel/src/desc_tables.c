@@ -1,4 +1,5 @@
 #include "desc_tables.h"
+#include "compiler.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -14,13 +15,14 @@
 #define IDT_IST_MAX 7U
 
 DescError desc_encode_gdt(const GdtEntrySpec *spec, GdtEntry *out) {
-    if (spec == NULL || out == NULL) {
+    if (FT_UNLIKELY(spec == NULL || out == NULL)) {
         return DESC_ERR_NULL;
     }
-    if (spec->flags > DESC_FLAGS_MAX || (spec->flags & DESC_FLAG_LD_MASK) == DESC_FLAG_LD_MASK) {
+    if (FT_UNLIKELY(spec->flags > DESC_FLAGS_MAX ||
+                    (spec->flags & DESC_FLAG_LD_MASK) == DESC_FLAG_LD_MASK)) {
         return DESC_ERR_INVALID_FLAGS;
     }
-    if (spec->limit > DESC_LIMIT_MAX) {
+    if (FT_UNLIKELY(spec->limit > DESC_LIMIT_MAX)) {
         return DESC_ERR_INVALID_LIMIT;
     }
 
@@ -35,13 +37,13 @@ DescError desc_encode_gdt(const GdtEntrySpec *spec, GdtEntry *out) {
 }
 
 DescError desc_encode_tss(uint64_t base, uint32_t limit, uint8_t dpl, TssDescriptor *out) {
-    if (out == NULL) {
+    if (FT_UNLIKELY(out == NULL)) {
         return DESC_ERR_NULL;
     }
-    if (dpl > DESC_DPL_MAX) {
+    if (FT_UNLIKELY(dpl > DESC_DPL_MAX)) {
         return DESC_ERR_INVALID_PARAM;
     }
-    if (limit < (uint32_t)(sizeof(Tss64) - 1U) || limit > DESC_LIMIT_MAX) {
+    if (FT_UNLIKELY(limit < (uint32_t)(sizeof(Tss64) - 1U) || limit > DESC_LIMIT_MAX)) {
         return DESC_ERR_INVALID_LIMIT;
     }
 
@@ -58,16 +60,16 @@ DescError desc_encode_tss(uint64_t base, uint32_t limit, uint8_t dpl, TssDescrip
 }
 
 DescError desc_encode_idt(const IdtEntrySpec *spec, IdtEntry *out) {
-    if (spec == NULL || out == NULL) {
+    if (FT_UNLIKELY(spec == NULL || out == NULL)) {
         return DESC_ERR_NULL;
     }
-    if (spec->ist > IDT_IST_MAX) {
+    if (FT_UNLIKELY(spec->ist > IDT_IST_MAX)) {
         return DESC_ERR_INVALID_IST;
     }
-    if (spec->type != IDT_TYPE_INTERRUPT && spec->type != IDT_TYPE_TRAP) {
+    if (FT_UNLIKELY(spec->type != IDT_TYPE_INTERRUPT && spec->type != IDT_TYPE_TRAP)) {
         return DESC_ERR_INVALID_TYPE;
     }
-    if (spec->dpl > DESC_DPL_MAX) {
+    if (FT_UNLIKELY(spec->dpl > DESC_DPL_MAX)) {
         return DESC_ERR_INVALID_PARAM;
     }
 
