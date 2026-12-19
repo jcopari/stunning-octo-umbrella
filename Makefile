@@ -242,6 +242,11 @@ perf-build:
 	$(CC) $(PERF_HARNESS_CFLAGS) \
 	    $(BUILD_DIR)/perf/bench_etapa2a.o $(BUILD_DIR)/perf/kformat.o \
 	    $(BUILD_DIR)/perf/desc_tables.o -o $(BUILD_DIR)/perf/bench_etapa2a
+	$(CC) $(PERF_CFLAGS) -c kernel/src/acpi_madt.c -o $(BUILD_DIR)/perf/acpi_madt.o
+	$(CC) $(PERF_HARNESS_CFLAGS) -c perf/bench_etapa2b.c -o $(BUILD_DIR)/perf/bench_etapa2b.o
+	$(CC) $(PERF_HARNESS_CFLAGS) \
+	    $(BUILD_DIR)/perf/bench_etapa2b.o $(BUILD_DIR)/perf/acpi_madt.o \
+	    -o $(BUILD_DIR)/perf/bench_etapa2b
 
 perf: perf-build
 	./scripts/run-perf.sh
