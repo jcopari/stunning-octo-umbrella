@@ -1,0 +1,20 @@
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  misc-*,
+  performance-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -readability-magic-numbers,
+  -readability-identifier-length,
+  -misc-no-recursion
+WarningsAsErrors: '*'
+HeaderFilterRegex: '^(kernel|arch|boot)/'
+CheckOptions:
+  - key: readability-function-cognitive-complexity.Threshold
+    value: '15'
+  - key: readability-function-size.LineThreshold
+    value: '40'
+  - key: readability-function-size.ParameterThreshold
+    value: '5'
