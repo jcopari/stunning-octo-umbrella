@@ -67,5 +67,24 @@
       "max_ir": 453000000,
       "max_mispredicts": 2800000
     }
+  },
+  "etapa_2c": {
+    "description": "Orcamento pos-otimizacao da Sub-etapa 2C (spinlock, pmm_buddy, vmm, slab).",
+    "benchmarks": {
+      "ticket_spinlock_uncontended": { "max_median_ns": 8.0 },
+      "pmm_alloc_free_order0": { "max_median_ns": 26.0 },
+      "pmm_alloc_free_order3": { "max_median_ns": 25.0 },
+      "vmm_map_unmap_4k": { "max_median_ns": 500.0 },
+      "slab_alloc_free_32": { "max_median_ns": 19.0 },
+      "slab_alloc_free_128": { "max_median_ns": 19.0 },
+      "slab_alloc_free_1024": { "max_median_ns": 34.0 }
+    },
+    "cachegrind": {
+      "max_d1_miss_rate_pct": 0.2,
+      "max_ll_miss_rate_pct": 0.1,
+      "max_branch_mispredict_rate_pct": 0.8,
+      "max_ir": 790000000,
+      "max_mispredicts": 1850000
+    }
   }
 }
