@@ -195,9 +195,42 @@ static void test_paging_rejections(void) {
     assert(paging_build_pml4(&req, &fail_ops, &pml4) == PAGING_ERR_ALLOC);
 }
 
+static void test_table_boundary_crossing(void) {
+    PagePool pool;
+    PageAllocOps ops = make_pool_ops(&pool, false);
+    LoadedKernel k = make_sample_kernel();
+    /* Cruza fronteira de 2 MiB em map_4k_range (exige troca de PT cacheada). */
+    PhysRange id_range = {
+        .phys_start = TEST_TWO_MIB - 0x1000,
+        .length = 0x2000,
+        .writable = true,
+        .executable = false,
+    };
+    /* Cruza fronteira de 1 GiB em map_hhdm_2m (exige troca de PD cacheada). */
+    PagingRequest req = {
+        .kernel = &k,
+        .hhdm_size = UINT64_C(0x40200000), /* 1 GiB + 2 MiB (513 huge pages) */
+        .identity_ranges = &id_range,
+        .identity_count = 1,
+    };
+    uint64_t pml4 = 0;
+    assert(paging_build_pml4(&req, &ops, &pml4) == PAGING_OK);
+
+    WalkResult r_lo = walk_4level(&pool, pml4, TEST_TWO_MIB - 0x1000);
+    WalkResult r_hi = walk_4level(&pool, pml4, TEST_TWO_MIB);
+    assert(r_lo.mapped && !r_lo.is_huge_2m && r_lo.phys == TEST_TWO_MIB - 0x1000);
+    assert(r_hi.mapped && !r_hi.is_huge_2m && r_hi.phys == TEST_TWO_MIB);
+
+    WalkResult h_last = walk_4level(&pool, pml4, KERNEL_HHDM_BASE + UINT64_C(0x40000000));
+    assert(h_last.mapped && h_last.is_huge_2m && h_last.phys == UINT64_C(0x40000000));
+    assert((h_last.entry & (PTE_PRESENT | PTE_RW | PTE_PS | PTE_NX)) ==
+           (PTE_PRESENT | PTE_RW | PTE_PS | PTE_NX));
+}
+
 int main(void) {
     test_valid_full_walk();
     test_paging_rejections();
+    test_table_boundary_crossing();
     printf("PASS [AC-1.04]: test_boot_paging\n");
     return 0;
 }

@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "compiler.h"
 #include "elf_loader.h"
 #include "memory_map.h"
 
@@ -49,26 +50,50 @@ static uint64_t read_u64_le(const uint8_t *p) {
     return lo | (hi << 32U);
 }
 
-static void zero_mem(uint8_t *dst, size_t n) {
-    size_t i = 0;
-    if (((uintptr_t)dst & 7U) == 0U) {
-        size_t words = n / 8U;
-        /* dst esta alinhado a 8 bytes pela verificacao acima. */
-        // NOLINTNEXTLINE(performance-no-int-to-ptr)
-        uint64_t *dst64 = (uint64_t *)(void *)dst;
-        for (size_t w = 0; w < words; ++w) {
-            dst64[w] = UINT64_C(0);
-        }
-        i = words * 8U;
+static void zero_words_u64(uint64_t *d, size_t words) {
+    size_t w = 0;
+    for (; w + 4U <= words; w += 4U) {
+        d[w] = 0U;
+        d[w + 1U] = 0U;
+        d[w + 2U] = 0U;
+        d[w + 3U] = 0U;
     }
-    while (i < n) {
+    for (; w < words; ++w) {
+        d[w] = 0U;
+    }
+}
+
+static void zero_mem(uint8_t *dst, size_t n) {
+    size_t prolog = (FT_ALIGN_BYTES - ((uintptr_t)dst & 7U)) & 7U;
+    prolog = (prolog > n) ? n : prolog;
+    for (size_t i = 0; i < prolog; ++i) {
         dst[i] = 0U;
-        i++;
+    }
+    size_t words = (n - prolog) >> 3U;
+    if (words > 0U) {
+        zero_words_u64((uint64_t *)(void *)(dst + prolog), words);
+    }
+    for (size_t i = prolog + (words << 3U); i < n; ++i) {
+        dst[i] = 0U;
     }
 }
 
 static void copy_mem(uint8_t *dst, const uint8_t *src, size_t n) {
-    for (size_t i = 0; i < n; ++i) {
+    size_t i = 0;
+    if (n >= 16U && (((uintptr_t)dst & 7U) == ((uintptr_t)src & 7U))) {
+        size_t prolog = (FT_ALIGN_BYTES - ((uintptr_t)dst & 7U)) & 7U;
+        for (; i < prolog; ++i) {
+            dst[i] = src[i];
+        }
+        size_t words = (n - i) >> 3U;
+        uint64_t *d = (uint64_t *)(void *)(dst + i);
+        const uint64_t *s = (const uint64_t *)(const void *)(src + i);
+        for (size_t w = 0; w < words; ++w) {
+            d[w] = s[w];
+        }
+        i += words << 3U;
+    }
+    for (; i < n; ++i) {
         dst[i] = src[i];
     }
 }

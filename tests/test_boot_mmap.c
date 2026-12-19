@@ -152,11 +152,43 @@ static void test_efi_kind_mapping(void) {
     assert(mmap_kind_from_efi(99U) == MEM_REGION_RESERVED);
 }
 
+static void test_incremental_bsearch_and_merge(void) {
+    uint8_t raw[4U * EFI_DESC_SIZE_OVMF];
+    DescSpec descs[4] = {
+        {7U, 0x102000, 1}, /* entra primeiro */
+        {7U, 0x100000, 1}, /* busca binaria: pos 0 */
+        {7U, 0x101000, 1}, /* ponte: merge left+cur+right em 1 regiao */
+        {4U, 0x200000, 1}, /* tipo distinto no fim */
+    };
+    for (size_t i = 0; i < 4; ++i) {
+        put_efi_desc(raw, i, EFI_DESC_SIZE_OVMF, &descs[i]);
+    }
+    MemoryRegion out_buf[2];
+    MmapOutBuffer out = {.entries = out_buf, .capacity = 2, .count = 0, .max_ram_end = 0};
+    MmapRawInput in = {.buf = raw, .buf_size = sizeof(raw), .desc_size = EFI_DESC_SIZE_OVMF};
+    assert(mmap_normalize(&in, &out) == MMAP_NORM_OK);
+    assert(out.count == 2);
+    assert(out_buf[0].phys_base == 0x100000 && out_buf[0].length == 0x3000);
+    assert(out_buf[1].phys_base == 0x200000 && out_buf[1].kind == MEM_REGION_RECLAIMABLE);
+
+    DescSpec ov[3] = {
+        {7U, 0x102000, 2},
+        {7U, 0x100000, 1},
+        {11U, 0x102000, 1}, /* overlap no caminho incremental (desc_count=3 > cap=2) */
+    };
+    for (size_t i = 0; i < 3; ++i) {
+        put_efi_desc(raw, i, EFI_DESC_SIZE_OVMF, &ov[i]);
+    }
+    in.buf_size = 3U * EFI_DESC_SIZE_OVMF;
+    assert(mmap_normalize(&in, &out) == MMAP_NORM_ERR_OVERLAP);
+}
+
 int main(void) {
     test_empty_and_null_and_desc_size();
     test_alignment_overflow_and_zero_filter();
     test_sort_merge_and_ovmf_stride();
     test_overlap_and_capacity();
+    test_incremental_bsearch_and_merge();
     test_efi_kind_mapping();
     printf("PASS [AC-1.03]: test_boot_mmap\n");
     return 0;

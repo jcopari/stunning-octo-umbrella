@@ -43,60 +43,60 @@ static uint64_t *get_or_alloc_table(const PageAllocOps *alloc, uint64_t *parent,
     return tbl;
 }
 
-static PagingError map_4k_page(const PageAllocOps *alloc, uint64_t *pml4, uint64_t virt,
-                               uint64_t phys_and_flags) {
-    PagingError err = PAGING_OK;
-    size_t i4 = (size_t)((virt >> 39U) & PT_INDEX_MASK);
-    size_t i3 = (size_t)((virt >> 30U) & PT_INDEX_MASK);
-    size_t i2 = (size_t)((virt >> 21U) & PT_INDEX_MASK);
-    size_t i1 = (size_t)((virt >> 12U) & PT_INDEX_MASK);
-
-    uint64_t *pdpt = get_or_alloc_table(alloc, pml4, i4, &err);
+static uint64_t *resolve_pd_for_virt(const PageAllocOps *alloc, uint64_t *pml4, uint64_t virt,
+                                     PagingError *err) {
+    uint64_t *pdpt = get_or_alloc_table(alloc, pml4, (size_t)((virt >> 39U) & PT_INDEX_MASK), err);
     if (pdpt == NULL) {
-        return err;
+        return NULL;
     }
-    uint64_t *pd = get_or_alloc_table(alloc, pdpt, i3, &err);
+    return get_or_alloc_table(alloc, pdpt, (size_t)((virt >> 30U) & PT_INDEX_MASK), err);
+}
+
+static uint64_t *resolve_pt_for_virt(const PageAllocOps *alloc, uint64_t *pml4, uint64_t virt,
+                                     PagingError *err) {
+    uint64_t *pd = resolve_pd_for_virt(alloc, pml4, virt, err);
     if (pd == NULL) {
-        return err;
+        return NULL;
     }
-    uint64_t *pt = get_or_alloc_table(alloc, pd, i2, &err);
-    if (pt == NULL) {
-        return err;
-    }
-    pt[i1] = phys_and_flags;
-    return PAGING_OK;
+    return get_or_alloc_table(alloc, pd, (size_t)((virt >> 21U) & PT_INDEX_MASK), err);
 }
 
 static PagingError map_4k_range(const PageAllocOps *alloc, uint64_t *pml4, const Map4kParams *p) {
+    uint64_t prev_pt_key = UINT64_MAX;
+    uint64_t *pt = NULL;
     for (uint64_t off = 0U; off < p->length; off += KERNEL_PAGE_SIZE) {
         uint64_t virt = p->virt_start + off;
-        uint64_t phys = p->phys_start + off;
-        uint64_t entry = (phys & PTE_ADDR_MASK) | p->leaf_flags;
-        PagingError err = map_4k_page(alloc, pml4, virt, entry);
-        if (err != PAGING_OK) {
-            return err;
+        uint64_t pt_key = virt >> 21U;
+        if (pt == NULL || pt_key != prev_pt_key) {
+            PagingError err = PAGING_OK;
+            pt = resolve_pt_for_virt(alloc, pml4, virt, &err);
+            if (pt == NULL) {
+                return err;
+            }
+            prev_pt_key = pt_key;
         }
+        uint64_t phys = p->phys_start + off;
+        pt[(size_t)((virt >> 12U) & PT_INDEX_MASK)] = (phys & PTE_ADDR_MASK) | p->leaf_flags;
     }
     return PAGING_OK;
 }
 
 static PagingError map_hhdm_2m(const PageAllocOps *alloc, uint64_t *pml4, uint64_t hhdm_size) {
     uint64_t leaf_flags = PTE_PRESENT | PTE_RW | PTE_PS | PTE_NX;
+    uint64_t prev_pd_key = UINT64_MAX;
+    uint64_t *pd = NULL;
     for (uint64_t off = 0U; off < hhdm_size; off += TWO_MIB) {
         uint64_t virt = KERNEL_HHDM_BASE + off;
-        PagingError err = PAGING_OK;
-        uint64_t *pdpt =
-            get_or_alloc_table(alloc, pml4, (size_t)((virt >> 39U) & PT_INDEX_MASK), &err);
-        if (pdpt == NULL) {
-            return err;
+        uint64_t pd_key = virt >> 30U;
+        if (pd == NULL || pd_key != prev_pd_key) {
+            PagingError err = PAGING_OK;
+            pd = resolve_pd_for_virt(alloc, pml4, virt, &err);
+            if (pd == NULL) {
+                return err;
+            }
+            prev_pd_key = pd_key;
         }
-        uint64_t *pd =
-            get_or_alloc_table(alloc, pdpt, (size_t)((virt >> 30U) & PT_INDEX_MASK), &err);
-        if (pd == NULL) {
-            return err;
-        }
-        size_t i2 = (size_t)((virt >> 21U) & PT_INDEX_MASK);
-        pd[i2] = (off & PTE_ADDR_MASK) | leaf_flags;
+        pd[(size_t)((virt >> 21U) & PT_INDEX_MASK)] = (off & PTE_ADDR_MASK) | leaf_flags;
     }
     return PAGING_OK;
 }
