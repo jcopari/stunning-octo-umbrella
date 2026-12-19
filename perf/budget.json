@@ -19,5 +19,23 @@
     "max_branch_mispredict_rate_pct": 0.9,
     "max_ir": 190000000,
     "max_mispredicts": 215000
+  },
+  "etapa_1": {
+    "description": "Orcamento pos-otimizacao da Etapa 1 (elf_loader, mmap_norm, paging_builder).",
+    "benchmarks": {
+      "elf_load_3seg_64k": { "max_median_ns": 4800.0 },
+      "mmap_norm_64_sorted": { "max_median_ns": 230.0 },
+      "mmap_norm_128_shuffled": { "max_median_ns": 2400.0 },
+      "mmap_norm_256_fragmented": { "max_median_ns": 5500.0 },
+      "paging_build_64m_3seg": { "max_median_ns": 420.0 },
+      "paging_build_512m_3seg": { "max_median_ns": 680.0 }
+    },
+    "cachegrind": {
+      "max_d1_miss_rate_pct": 1.8,
+      "max_ll_miss_rate_pct": 0.1,
+      "max_branch_mispredict_rate_pct": 2.8,
+      "max_ir": 550000000,
+      "max_mispredicts": 4250000
+    }
   }
 }
