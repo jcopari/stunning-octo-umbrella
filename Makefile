@@ -60,8 +60,11 @@ HOST_SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 PERF_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -fno-strict-aliasing \
     -mno-mmx -mno-sse -mno-sse2 -Ikernel/include
 PERF_HARNESS_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -Ikernel/include
+FUZZ_SECONDS ?= 5
+FUZZ_CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing \
+    -fsanitize=fuzzer,address,undefined -Ikernel/include -Iboot/include
 
-.PHONY: all kernel kernel-test boot esp esp-test test-host perf-build perf qemu clean
+.PHONY: all kernel kernel-test boot esp esp-test test-host fuzz perf-build perf qemu clean
 
 all: kernel boot esp
 
@@ -174,6 +177,15 @@ test-host:
 	./$(BUILD_DIR)/tests/test_boot_paging
 	./$(BUILD_DIR)/tests/test_boot_integration
 	./tests/test_arch_isolation.sh
+
+fuzz:
+	@mkdir -p $(BUILD_DIR)/fuzz
+	$(CC) $(FUZZ_CFLAGS) tests/fuzz_boot_elf.c boot/src/elf_loader.c \
+	    -o $(BUILD_DIR)/fuzz/fuzz_boot_elf
+	$(CC) $(FUZZ_CFLAGS) tests/fuzz_boot_mmap.c boot/src/mmap_norm.c \
+	    -o $(BUILD_DIR)/fuzz/fuzz_boot_mmap
+	./$(BUILD_DIR)/fuzz/fuzz_boot_elf -max_total_time=$(FUZZ_SECONDS)
+	./$(BUILD_DIR)/fuzz/fuzz_boot_mmap -max_total_time=$(FUZZ_SECONDS)
 
 perf-build:
 	@mkdir -p $(BUILD_DIR)/perf
