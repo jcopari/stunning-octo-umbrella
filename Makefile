@@ -6,8 +6,9 @@ BUILD_DIR := build
 KERNEL_ELF := $(BUILD_DIR)/kernel.elf
 LINKER_SCRIPT := arch/x86_64/linker.ld
 
-KERNEL_CFLAGS := -std=c11 -ffreestanding -nostdlib -Wall -Wextra -Werror \
-    -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
+KERNEL_OPT ?= -O2
+KERNEL_CFLAGS := -std=c11 $(KERNEL_OPT) -ffreestanding -nostdlib -fno-builtin -fno-strict-aliasing \
+    -Wall -Wextra -Werror -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
     -fno-omit-frame-pointer -fno-stack-protector -fsanitize=undefined \
     -Ikernel/include -Iarch/x86_64/include
 KERNEL_ASFLAGS := -f elf64
@@ -26,7 +27,8 @@ KERNEL_OBJS := \
 
 HOST_CFLAGS := -std=c11 -Wall -Wextra -Werror -g -O1 -Ikernel/include
 HOST_SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
-PERF_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -mno-mmx -mno-sse -mno-sse2 -Ikernel/include
+PERF_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -fno-strict-aliasing \
+    -mno-mmx -mno-sse -mno-sse2 -Ikernel/include
 PERF_HARNESS_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -Ikernel/include
 
 .PHONY: all kernel test-host perf-build perf qemu clean
@@ -56,11 +58,15 @@ test-host:
 	$(CC) $(HOST_CFLAGS) -fno-builtin -Wno-memset-transposed-args \
 	    -fsanitize=undefined -fno-omit-frame-pointer \
 	    tests/test_klib.c kernel/src/klib.c -o $(BUILD_DIR)/tests/test_klib
+	$(CC) $(HOST_CFLAGS) -fno-builtin -Wno-memset-transposed-args \
+	    -fsanitize=undefined -fno-omit-frame-pointer \
+	    tests/test_klib_alignment.c kernel/src/klib.c -o $(BUILD_DIR)/tests/test_klib_alignment
 	$(CC) $(HOST_CFLAGS) -fno-omit-frame-pointer \
 	    tests/test_ubsan.c kernel/src/ubsan.c -o $(BUILD_DIR)/tests/test_ubsan
 	./$(BUILD_DIR)/tests/test_memory_map
 	./$(BUILD_DIR)/tests/test_boot_info
 	./$(BUILD_DIR)/tests/test_klib
+	./$(BUILD_DIR)/tests/test_klib_alignment
 	./$(BUILD_DIR)/tests/test_ubsan
 	./tests/test_arch_isolation.sh
 
