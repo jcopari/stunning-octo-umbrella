@@ -1,9 +1,15 @@
 CC := clang
 LD := ld.lld
 AS := nasm
+PE_LINK := lld-link
 
 BUILD_DIR := build
 KERNEL_ELF := $(BUILD_DIR)/kernel.elf
+KERNEL_TEST_ELF := $(BUILD_DIR)/kernel-test.elf
+BOOT_EFI := $(BUILD_DIR)/BOOTX64.EFI
+INITRD_TAR := $(BUILD_DIR)/initrd.tar
+ESP_IMG := $(BUILD_DIR)/esp.img
+ESP_TEST_IMG := $(BUILD_DIR)/esp-test.img
 LINKER_SCRIPT := arch/x86_64/linker.ld
 
 KERNEL_OPT ?= -O2
@@ -11,6 +17,7 @@ KERNEL_CFLAGS := -std=c11 $(KERNEL_OPT) -ffreestanding -nostdlib -fno-builtin -f
     -Wall -Wextra -Werror -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
     -fno-omit-frame-pointer -fno-stack-protector -fsanitize=undefined \
     -Ikernel/include -Iarch/x86_64/include
+KERNEL_TEST_CFLAGS := $(KERNEL_CFLAGS) -DKERNEL_TEST_EXIT
 KERNEL_ASFLAGS := -f elf64
 KERNEL_LDFLAGS := -T $(LINKER_SCRIPT) -nostdlib -z max-page-size=0x1000
 
@@ -18,24 +25,55 @@ KERNEL_C_SRCS := \
     kernel/src/boot_info.c \
     kernel/src/klib.c \
     kernel/src/ubsan.c \
-    kernel/src/kmain.c
+    kernel/src/kmain.c \
+    arch/x86_64/boot_check.c
 KERNEL_ASM_SRCS := arch/x86_64/entry.asm
 
 KERNEL_OBJS := \
     $(patsubst %.c,$(BUILD_DIR)/%.o,$(KERNEL_C_SRCS)) \
     $(patsubst %.asm,$(BUILD_DIR)/%.o,$(KERNEL_ASM_SRCS))
 
+KERNEL_TEST_OBJS := \
+    $(patsubst %.c,$(BUILD_DIR)/test-objs/%.o,$(KERNEL_C_SRCS)) \
+    $(patsubst %.asm,$(BUILD_DIR)/test-objs/%.o,$(KERNEL_ASM_SRCS))
+
+BOOT_CFLAGS := --target=x86_64-unknown-windows -std=c11 -O2 -ffreestanding -fno-builtin \
+    -fno-strict-aliasing -fno-stack-protector -mno-red-zone -mno-stack-arg-probe \
+    -Wall -Wextra -Werror -Iboot/include -Ikernel/include
+BOOT_C_SRCS := \
+    boot/src/elf_loader.c \
+    boot/src/mmap_norm.c \
+    boot/src/paging_builder.c \
+    boot/src/efi_fs.c \
+    boot/src/efi_gop.c \
+    boot/src/efi_pe.c \
+    boot/src/efi_mem.c \
+    boot/src/efi_main.c
+BOOT_OBJS := \
+    $(patsubst boot/src/%.c,$(BUILD_DIR)/boot/%.obj,$(BOOT_C_SRCS)) \
+    $(BUILD_DIR)/boot/klib.obj \
+    $(BUILD_DIR)/boot/handover.obj
+
 HOST_CFLAGS := -std=c11 -Wall -Wextra -Werror -g -O1 -Ikernel/include
+HOST_BOOT_CFLAGS := $(HOST_CFLAGS) -Iboot/include
 HOST_SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 PERF_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -fno-strict-aliasing \
     -mno-mmx -mno-sse -mno-sse2 -Ikernel/include
 PERF_HARNESS_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -Ikernel/include
 
-.PHONY: all kernel test-host perf-build perf qemu clean
+.PHONY: all kernel kernel-test boot esp esp-test test-host perf-build perf qemu clean
 
-all: kernel
+all: kernel boot esp
 
 kernel: $(KERNEL_ELF)
+
+kernel-test: $(KERNEL_TEST_ELF)
+
+boot: $(BOOT_EFI)
+
+esp: $(ESP_IMG)
+
+esp-test: $(ESP_TEST_IMG)
 
 $(BUILD_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -48,6 +86,59 @@ $(BUILD_DIR)/%.o: %.asm
 $(KERNEL_ELF): $(KERNEL_OBJS) $(LINKER_SCRIPT)
 	@mkdir -p $(BUILD_DIR)
 	$(LD) $(KERNEL_LDFLAGS) $(KERNEL_OBJS) -o $@
+
+$(BUILD_DIR)/test-objs/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_TEST_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/test-objs/%.o: %.asm
+	@mkdir -p $(dir $@)
+	$(AS) $(KERNEL_ASFLAGS) $< -o $@
+
+$(KERNEL_TEST_ELF): $(KERNEL_TEST_OBJS) $(LINKER_SCRIPT)
+	@mkdir -p $(BUILD_DIR)
+	$(LD) $(KERNEL_LDFLAGS) $(KERNEL_TEST_OBJS) -o $@
+
+$(BUILD_DIR)/boot/%.obj: boot/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BOOT_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/boot/klib.obj: kernel/src/klib.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BOOT_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/boot/handover.obj: boot/src/handover.asm
+	@mkdir -p $(dir $@)
+	$(AS) -f win64 $< -o $@
+
+$(BOOT_EFI): $(BOOT_OBJS)
+	@mkdir -p $(BUILD_DIR)
+	$(PE_LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /out:$@ $(BOOT_OBJS)
+
+$(INITRD_TAR):
+	@mkdir -p $(BUILD_DIR)
+	rm -f $@
+	truncate -s 1024 $@
+
+$(ESP_IMG): $(BOOT_EFI) $(KERNEL_ELF) $(INITRD_TAR)
+	@mkdir -p $(BUILD_DIR)
+	rm -f $@
+	truncate -s 64M $@
+	mkfs.fat -F 32 $@ >/dev/null
+	mmd -i $@ ::/EFI ::/EFI/BOOT
+	mcopy -i $@ $(BOOT_EFI) ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@ $(KERNEL_ELF) ::/kernel.elf
+	mcopy -i $@ $(INITRD_TAR) ::/initrd.tar
+
+$(ESP_TEST_IMG): $(BOOT_EFI) $(KERNEL_TEST_ELF) $(INITRD_TAR)
+	@mkdir -p $(BUILD_DIR)
+	rm -f $@
+	truncate -s 64M $@
+	mkfs.fat -F 32 $@ >/dev/null
+	mmd -i $@ ::/EFI ::/EFI/BOOT
+	mcopy -i $@ $(BOOT_EFI) ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@ $(KERNEL_TEST_ELF) ::/kernel.elf
+	mcopy -i $@ $(INITRD_TAR) ::/initrd.tar
 
 test-host:
 	@mkdir -p $(BUILD_DIR)/tests
@@ -63,11 +154,25 @@ test-host:
 	    tests/test_klib_alignment.c kernel/src/klib.c -o $(BUILD_DIR)/tests/test_klib_alignment
 	$(CC) $(HOST_CFLAGS) -fno-omit-frame-pointer \
 	    tests/test_ubsan.c kernel/src/ubsan.c -o $(BUILD_DIR)/tests/test_ubsan
+	$(CC) $(HOST_BOOT_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_boot_elf.c boot/src/elf_loader.c -o $(BUILD_DIR)/tests/test_boot_elf
+	$(CC) $(HOST_BOOT_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_boot_mmap.c boot/src/mmap_norm.c -o $(BUILD_DIR)/tests/test_boot_mmap
+	$(CC) $(HOST_BOOT_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_boot_paging.c boot/src/paging_builder.c -o $(BUILD_DIR)/tests/test_boot_paging
+	$(CC) $(HOST_BOOT_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_boot_integration.c boot/src/elf_loader.c boot/src/mmap_norm.c \
+	    boot/src/paging_builder.c kernel/src/boot_info.c \
+	    -o $(BUILD_DIR)/tests/test_boot_integration
 	./$(BUILD_DIR)/tests/test_memory_map
 	./$(BUILD_DIR)/tests/test_boot_info
 	./$(BUILD_DIR)/tests/test_klib
 	./$(BUILD_DIR)/tests/test_klib_alignment
 	./$(BUILD_DIR)/tests/test_ubsan
+	./$(BUILD_DIR)/tests/test_boot_elf
+	./$(BUILD_DIR)/tests/test_boot_mmap
+	./$(BUILD_DIR)/tests/test_boot_paging
+	./$(BUILD_DIR)/tests/test_boot_integration
 	./tests/test_arch_isolation.sh
 
 perf-build:
@@ -82,7 +187,7 @@ perf-build:
 perf: perf-build
 	./scripts/run-perf.sh
 
-qemu: kernel
+qemu: esp-test
 	./scripts/run-qemu-test.sh
 
 clean:

@@ -1,34 +1,89 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-KERNEL_ELF="${ROOT_DIR}/build/kernel.elf"
-OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE.fd}"
+ESP_IMG="${ESP_IMG:-${ROOT_DIR}/build/esp-test.img}"
+QEMU_TIMEOUT="${QEMU_TIMEOUT:-30}"
+
+detect_ovmf() {
+    local candidates=(
+        "${OVMF_CODE:-}"
+        "/usr/share/edk2/x64/OVMF_CODE.4m.fd"
+        "/usr/share/edk2/x64/OVMF_CODE.fd"
+        "/usr/share/edk2-ovmf/x64/OVMF_CODE.fd"
+        "/usr/share/OVMF/OVMF_CODE_4M.fd"
+        "/usr/share/OVMF/OVMF_CODE.fd"
+    )
+    local path
+    for path in "${candidates[@]}"; do
+        if [[ -n "${path}" && -f "${path}" ]]; then
+            echo "${path}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+find_ovmf_vars() {
+    local code_path="$1"
+    local dir
+    dir="$(dirname "${code_path}")"
+    local base
+    base="$(basename "${code_path}")"
+    local vars_name="${base/_CODE/_VARS}"
+    if [[ "${vars_name}" != "${base}" && -f "${dir}/${vars_name}" ]]; then
+        echo "${dir}/${vars_name}"
+        return 0
+    fi
+    return 1
+}
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "FAIL [run-qemu-test]: qemu-system-x86_64 nao encontrado no PATH." >&2
     exit 1
 fi
 
-if [[ ! -f "${OVMF_CODE}" ]]; then
-    echo "FAIL [run-qemu-test]: OVMF_CODE nao encontrado em ${OVMF_CODE}." >&2
+OVMF_FOUND="$(detect_ovmf || true)"
+if [[ -z "${OVMF_FOUND}" ]]; then
+    echo "FAIL [run-qemu-test]: nenhum firmware OVMF_CODE encontrado." >&2
     exit 1
 fi
 
-if [[ ! -f "${KERNEL_ELF}" ]]; then
-    echo "FAIL [run-qemu-test]: kernel ELF nao encontrado: ${KERNEL_ELF}" >&2
+if [[ ! -f "${ESP_IMG}" ]]; then
+    echo "FAIL [run-qemu-test]: imagem ESP nao encontrada: ${ESP_IMG}" >&2
     exit 1
 fi
+
+SERIAL_LOG="$(mktemp)"
+TMP_VARS=""
+cleanup() {
+    rm -f "${SERIAL_LOG}"
+    if [[ -n "${TMP_VARS}" ]]; then
+        rm -f "${TMP_VARS}"
+    fi
+}
+trap cleanup EXIT
 
 QEMU_ARGS=(
     -machine q35
     -cpu qemu64
     -m 128M
-    -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
+    -drive "if=pflash,format=raw,readonly=on,file=${OVMF_FOUND}"
+)
+
+OVMF_VARS_SRC="$(find_ovmf_vars "${OVMF_FOUND}" || true)"
+if [[ -n "${OVMF_VARS_SRC}" ]]; then
+    TMP_VARS="$(mktemp)"
+    cp "${OVMF_VARS_SRC}" "${TMP_VARS}"
+    QEMU_ARGS+=(-drive "if=pflash,format=raw,file=${TMP_VARS}")
+fi
+
+QEMU_ARGS+=(
+    -drive "format=raw,file=${ESP_IMG},snapshot=on"
     -serial stdio
     -display none
     -no-reboot
-    -no-shutdown
     -device "isa-debug-exit,iobase=0xf4,iosize=0x04"
 )
 
@@ -36,17 +91,25 @@ if [[ "${QEMU_GDB:-0}" == "1" ]]; then
     QEMU_ARGS+=(-s -S)
 fi
 
-echo "==> Iniciando QEMU com OVMF (${OVMF_CODE})"
+echo "==> Iniciando QEMU com OVMF (${OVMF_FOUND}) e ${ESP_IMG}"
 set +e
-qemu-system-x86_64 "${QEMU_ARGS[@]}" "$@"
+timeout "${QEMU_TIMEOUT}" qemu-system-x86_64 "${QEMU_ARGS[@]}" "$@" < /dev/null >"${SERIAL_LOG}" 2>&1
 EXIT_CODE=$?
 set -e
 
+cat "${SERIAL_LOG}"
+
 # isa-debug-exit retorna (val << 1) | 1; val=0x10 -> exit code 33.
-if [[ "${EXIT_CODE}" -eq 33 ]]; then
-    echo "PASS [AC-11]: QEMU encerrou com status de sucesso (isa-debug-exit=33)"
-    exit 0
+if [[ "${EXIT_CODE}" -ne 33 ]]; then
+    echo "FAIL [AC-1.10]: QEMU encerrou com codigo inesperado: ${EXIT_CODE}" >&2
+    exit "${EXIT_CODE}"
 fi
 
-echo "FAIL [AC-11]: QEMU encerrou com codigo inesperado: ${EXIT_CODE}" >&2
-exit "${EXIT_CODE}"
+for token in "BOOT_CHECK" "EFER.NXE=1" "CR0.WP=1" "BOOT_INFO=OK"; do
+    if ! grep -q "${token}" "${SERIAL_LOG}"; then
+        echo "FAIL [AC-1.10]: marcador serial obrigatorio ausente: ${token}" >&2
+        exit 1
+    fi
+done
+
+echo "PASS [AC-1.10]: QEMU/OVMF OK (isa-debug-exit=33, NXE=1, WP=1, BOOT_INFO=OK)"
