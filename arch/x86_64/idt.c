@@ -1,6 +1,7 @@
 #include "arch_halt.h"
 #include "arch_init.h"
 #include "desc_tables.h"
+#include "hal_apic.h"
 #include "kpanic.h"
 #include "kprintf.h"
 
@@ -60,6 +61,10 @@ void arch_idt_init(void) {
     g_idt_loaded = true;
 }
 
+void arch_idt_load_cpu(void) {
+    arch_load_idt(&g_idtr);
+}
+
 bool arch_idt_is_loaded(void) {
     if (!g_idt_loaded) {
         return false;
@@ -112,7 +117,7 @@ static void handle_page_fault(const TrapFrame *tf) {
     kpanic("exception: #PF page fault");
 }
 
-void arch_exception_dispatch(TrapFrame *tf) {
+static void dispatch_cpu_exception(TrapFrame *tf) {
     switch (tf->vector) {
     case VEC_DE:
         handle_divide_error(tf);
@@ -140,6 +145,18 @@ void arch_exception_dispatch(TrapFrame *tf) {
         kpanic("exception: unhandled");
         break;
     }
+}
+
+void arch_exception_dispatch(TrapFrame *tf) {
+    if (tf->vector == IRQ_VEC_APIC_TIMER) {
+        arch_apic_timer_irq_handler();
+        return;
+    }
+    if (tf->vector == IRQ_VEC_APIC_SPURIOUS) {
+        /* Spurious APIC interrupt: nao enviar EOI. */
+        return;
+    }
+    dispatch_cpu_exception(tf);
 }
 
 #ifdef KERNEL_TEST_EXIT
