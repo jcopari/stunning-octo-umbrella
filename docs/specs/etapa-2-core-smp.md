@@ -1,7 +1,7 @@
 # Spec: Etapa 2 — Núcleo do Microkernel, Memória e SMP (Multi-Core)
 
 - **Referências:** [RFC-001](../rfc/001-memory-and-boot.md), [Etapa 1](etapa-1-uefi-boot.md), [AGENTS.md](../../AGENTS.md), [LESSONS.md](../LESSONS.md)
-- **Status:** Draft (aguardando validação das perguntas abertas antes da implementação)
+- **Status:** Approved (5 decisões fechadas pelo usuário)
 - **Escopo:** Sub-etapas entregáveis **`2A`** (Diagnóstico, GDT, IDT, Exceções), **`2B`** (ACPI, APIC, Per-CPU, SMP), **`2C`** (PMM, VMM, PAT, TLB Shootdown, Slab e Guard Pages) e **`2D`** (Escalonador SMP preemptivo e estresse `-smp 4`).
 - **Fora de escopo:** Syscalls/Ring 3, Capabilities, IPC, VFS/drivers de disco e userspace (Etapas 3+). Nenhum arquivo `.c` ou `.asm` faz parte desta entrega de especificação.
 
@@ -50,7 +50,7 @@ flowchart TD
 | `kernel/include/kpanic.h` / `kernel/src/kpanic.c` | Núcleo | `kpanic` com stack unwinding via `RBP` (limites/alinhamento/canonicidade) |
 | `kernel/include/desc_tables.h` / `kernel/src/desc_tables.c` | Lógica pura (host) | Encoders/validadores de descritores GDT (8B), TSS (16B) e IDT (16B) |
 | `arch/x86_64/serial.c` | HAL arch | Driver UART 16550 (`COM1 = 0x3F8`, 115200 8N1, spinlock byte/linha contra interleaving SMP) |
-| `arch/x86_64/gdt.c` | HAL arch | GDT definitiva por CPU + TSS 64-bit (`IST1` dedicado) + `lgdt`/`ltr`/reload CS-DS-SS |
+| `arch/x86_64/gdt.c` | HAL arch | GDT definitiva por CPU + TSS 64-bit (`IST1` `#DF` e `IST2` `#NMI` dedicados) + `lgdt`/`ltr`/reload CS-DS-SS |
 | `arch/x86_64/idt.c` + `arch/x86_64/isr.asm` | HAL arch | IDT 256 entradas, stubs ASM salvando `TrapFrame`, handlers `#DE`, `#DF`, `#GP`, `#PF` |
 
 ### 2.2 Contratos e Invariantes
@@ -63,7 +63,7 @@ flowchart TD
   - `0x28` TSS 64-bit (16 bytes, `type = 0x9`, `P=1`, `DPL=0`, `limit = sizeof(Tss64) - 1`).
   - `_Static_assert`: `sizeof(GdtEntry) == 8`, `sizeof(TssDescriptor) == 16`, `sizeof(IdtEntry) == 16`, `sizeof(Tss64) == 104`.
 - **`TrapFrame` (ABI ASM↔C):** alinhado a 16 bytes; contém `r15..rax`, `vector`, `error_code`, `rip`, `cs`, `rflags`, `rsp`, `ss`. Stubs sem error code de hardware empurram `0` dummy.
-- **Exceções obrigatórias:** `#DE` (0), `#DF` (8, **`IST1` obrigatório** com pilha dedicada de `16 KiB` em `.bss`/heap alinhada a 16B para sobreviver a kernel stack overflow), `#GP` (13), `#PF` (14, lê `CR2` e imprime flags `P/W/U/R/I` do `error_code`).
+- **Exceções obrigatórias:** `#DE` (0), `#NMI` (2, **`IST2` reservado** com pilha dedicada alinhada a 16B), `#DF` (8, **`IST1` obrigatório** com pilha dedicada de `16 KiB` em `.bss`/heap alinhada a 16B para sobreviver a kernel stack overflow), `#GP` (13), `#PF` (14, lê `CR2` e imprime flags `P/W/U/R/I` do `error_code`).
 
 ### 2.3 Critérios de Aceite — 2A
 
@@ -269,10 +269,10 @@ Orçamentos anteriores (`benchmarks` da Etapa 0 e `etapa_1`) **não** podem ser 
 
 ---
 
-## 9. Perguntas Abertas (Bloqueiam apenas o ponto indicado)
+## 9. Decisões Resolvidas
 
-1. **ACPI v1.0 (`RSDT`) [2B]:** exigir `RSDP rev >= 2` (`XSDT`) como único caminho suportado ou incluir fallback para `RSDT` (32-bit) caso algum firmware futuro entregue rev 0?
-2. **Fonte de calibração do APIC Timer [2B]:** fixar PIT canal 2 one-shot (sempre presente em QEMU q35) ou adicionar fallback/preferência para ACPI PM Timer?
-3. **Pilha `IST2` para `#NMI` [2A/2B]:** manter apenas `IST1` para `#DF` nesta etapa ou já reservar `IST2` para `#NMI` (útil em panic broadcast SMP)?
-4. **Reclaim de `MEM_REGION_RECLAIMABLE` [2C]:** manter `RECLAIMABLE` reservada por toda a Etapa 2 (conservador) ou devolvê-la ao Buddy após o término do parse ACPI?
-5. **Balanceamento SMP pós-boot [2D]:** afinidade estática/round-robin na criação de threads é suficiente para o fechamento da 2D, deixando *work stealing* para etapa futura?
+1. **ACPI v1.0 (`RSDT`) [2B]:** somente `XSDT` (`RSDP rev >= 2`, sem fallback `RSDT`).
+2. **Fonte de calibração do APIC Timer [2B]:** PIT canal 2 one-shot (menor acoplamento; ACPI PM Timer fica como evolução futura se necessário).
+3. **Pilha `IST2` para `#NMI` [2A/2B]:** reservar **`IST1` (`#DF`)** e **`IST2` (`#NMI`)** já na `2A`.
+4. **Reclaim de `MEM_REGION_RECLAIMABLE` [2C]:** devolver ao Buddy após copiar os dados necessários de `BootInfo`/`MADT`.
+5. **Balanceamento SMP pós-boot [2D]:** round-robin na criação de threads (sem *work stealing* nesta etapa).
