@@ -16,6 +16,7 @@
 
 #define LAPIC_SVR_ENABLE UINT32_C(0x100)
 #define LAPIC_ICR_PENDING (UINT32_C(1) << 12U)
+#define LAPIC_ICR_FIXED_ASSERT UINT32_C(0x00004000)
 #define LAPIC_ICR_INIT_ASSERT UINT32_C(0x00004500)
 #define LAPIC_ICR_SIPI_BASE UINT32_C(0x00004600)
 #define LAPIC_ICR_WAIT_GUARD UINT32_C(1000000)
@@ -99,5 +100,16 @@ void hal_lapic_send_sipi(uint32_t apic_id, uint8_t vector_page) {
     lapic_wait_icr_idle();
     arch_lapic_write(LAPIC_REG_ICR_HI, apic_id << 24U);
     arch_lapic_write(LAPIC_REG_ICR_LO, LAPIC_ICR_SIPI_BASE | (uint32_t)vector_page);
+    lapic_wait_icr_idle();
+}
+
+void hal_lapic_send_ipi(uint32_t apic_id, uint8_t vector) {
+    if (g_lapic_mmio == NULL) {
+        return;
+    }
+    arch_lapic_write(LAPIC_REG_ESR, 0U);
+    lapic_wait_icr_idle();
+    arch_lapic_write(LAPIC_REG_ICR_HI, apic_id << 24U);
+    arch_lapic_write(LAPIC_REG_ICR_LO, LAPIC_ICR_FIXED_ASSERT | (uint32_t)vector);
     lapic_wait_icr_idle();
 }

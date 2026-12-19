@@ -99,7 +99,7 @@ void hal_apic_timer_init_ap(void) {
 void arch_apic_timer_irq_handler(void) {
     CpuLocal *cpu = hal_cpu_local_get();
     if (cpu != NULL) {
-        cpu->tick_count++;
+        (void)__atomic_add_fetch(&cpu->tick_count, UINT64_C(1), __ATOMIC_RELAXED);
     }
     hal_lapic_eoi();
 }
