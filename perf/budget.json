@@ -1,0 +1,23 @@
+{
+  "description": "Orcamento inicial de baseline (Etapa 0 antes das otimizacoes klib/boot_info).",
+  "benchmarks": {
+    "memcpy_64b": { "max_median_ns": 20.0 },
+    "memcpy_4k": { "max_median_ns": 900.0 },
+    "memcpy_256k": { "max_median_ns": 80000.0 },
+    "memcpy_unaligned_4k": { "max_median_ns": 900.0 },
+    "memset_4k": { "max_median_ns": 900.0 },
+    "memmove_fwd_4k": { "max_median_ns": 900.0 },
+    "memmove_bwd_4k": { "max_median_ns": 900.0 },
+    "memcmp_4k": { "max_median_ns": 1800.0 },
+    "strlen_64b": { "max_median_ns": 50.0 },
+    "strlen_4k": { "max_median_ns": 1800.0 },
+    "boot_info_validate_ok": { "max_median_ns": 5.0 }
+  },
+  "cachegrind": {
+    "max_d1_miss_rate_pct": 0.5,
+    "max_ll_miss_rate_pct": 0.1,
+    "max_branch_mispredict_rate_pct": 0.5,
+    "max_ir": 1000000000,
+    "max_mispredicts": 500000
+  }
+}

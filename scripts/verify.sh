@@ -5,10 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 GATE_LEVEL="${GATE_LEVEL:-fast}"
-echo "==> ft_kernel verify (GATE_LEVEL=${GATE_LEVEL})"
+GATE_EXTRAS="${GATE_EXTRAS:-}"
+echo "==> ft_kernel verify (GATE_LEVEL=${GATE_LEVEL}, GATE_EXTRAS=${GATE_EXTRAS:-none})"
 
 echo "[1/5] Verificando formatacao (clang-format)..."
-mapfile -t FMT_FILES < <(find arch kernel boot userspace tests -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null | sort)
+mapfile -t FMT_FILES < <(find arch kernel boot userspace tests perf -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null | sort)
 if [ "${#FMT_FILES[@]}" -eq 0 ]; then
     echo "ERRO: nenhum arquivo C/H encontrado em arch/ kernel/ boot/ userspace/ tests/."
     exit 1
@@ -51,6 +52,11 @@ if [ "$GATE_LEVEL" = "full" ]; then
     fi
 else
     echo "[5/5] Pulando etapa full (use GATE_LEVEL=full para clang-tidy + QEMU)."
+fi
+
+if [[ " ${GATE_EXTRAS} " == *" perf "* ]]; then
+    echo "[extra:perf] Executando suite eq-perf..."
+    ./scripts/run-perf.sh
 fi
 
 echo "==> verify OK (GATE_LEVEL=${GATE_LEVEL})"

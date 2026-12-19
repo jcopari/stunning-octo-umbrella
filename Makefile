@@ -26,8 +26,10 @@ KERNEL_OBJS := \
 
 HOST_CFLAGS := -std=c11 -Wall -Wextra -Werror -g -O1 -Ikernel/include
 HOST_SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
+PERF_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -mno-mmx -mno-sse -mno-sse2 -Ikernel/include
+PERF_HARNESS_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -Ikernel/include
 
-.PHONY: all kernel test-host qemu clean
+.PHONY: all kernel test-host perf-build perf qemu clean
 
 all: kernel
 
@@ -61,6 +63,18 @@ test-host:
 	./$(BUILD_DIR)/tests/test_klib
 	./$(BUILD_DIR)/tests/test_ubsan
 	./tests/test_arch_isolation.sh
+
+perf-build:
+	@mkdir -p $(BUILD_DIR)/perf
+	$(CC) $(PERF_CFLAGS) -c kernel/src/klib.c -o $(BUILD_DIR)/perf/klib.o
+	$(CC) $(PERF_CFLAGS) -c kernel/src/boot_info.c -o $(BUILD_DIR)/perf/boot_info.o
+	$(CC) $(PERF_HARNESS_CFLAGS) -c perf/bench_klib.c -o $(BUILD_DIR)/perf/bench_klib.o
+	$(CC) $(PERF_HARNESS_CFLAGS) -fno-builtin \
+	    $(BUILD_DIR)/perf/bench_klib.o $(BUILD_DIR)/perf/klib.o $(BUILD_DIR)/perf/boot_info.o \
+	    -o $(BUILD_DIR)/perf/bench_klib
+
+perf: perf-build
+	./scripts/run-perf.sh
 
 qemu: kernel
 	./scripts/run-qemu-test.sh
