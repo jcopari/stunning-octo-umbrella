@@ -1,3 +1,4 @@
+#include "compiler.h"
 #include "cpu_local.h"
 #include "ksched.h"
 #include "spinlock.h"
@@ -8,14 +9,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static void finish_switch_locked(CpuRunqueue *rq) {
-    if (rq->reap_prev != NULL) {
+static inline void finish_switch_locked(CpuRunqueue *rq) {
+    if (FT_UNLIKELY(rq->reap_prev != NULL)) {
         atomic_store_explicit(&rq->reap_prev->detached, 1U, memory_order_release);
         rq->reap_prev = NULL;
     }
 }
 
-static void enqueue_locked(CpuRunqueue *rq, ThreadControlBlock *tcb) {
+static inline void enqueue_locked(CpuRunqueue *rq, ThreadControlBlock *tcb) {
     SchedPrioQueue *q = &rq->queues[tcb->priority];
     tcb->rq_next = NULL;
     tcb->rq_prev = q->tail;
@@ -28,25 +29,46 @@ static void enqueue_locked(CpuRunqueue *rq, ThreadControlBlock *tcb) {
     tcb->state = THREAD_STATE_READY;
 }
 
-static CpuRunqueue *current_rq(Scheduler *sched) {
-    if (sched == NULL || !sched->initialized || sched->hal == NULL ||
-        sched->hal->cpu_local_get == NULL) {
+static inline ThreadControlBlock *pick_next_locked(CpuRunqueue *rq) {
+    if (FT_UNLIKELY(rq->ready_mask == 0U)) {
+        return rq->idle;
+    }
+    uint32_t prio = (uint32_t)__builtin_ctz(rq->ready_mask);
+    SchedPrioQueue *q = &rq->queues[prio];
+    ThreadControlBlock *t = q->head;
+    q->head = t->rq_next;
+    if (q->head != NULL) {
+        q->head->rq_prev = NULL;
+    } else {
+        q->tail = NULL;
+        rq->ready_mask &= ~(1U << prio);
+    }
+    q->count--;
+    rq->total_ready--;
+    t->rq_next = t->rq_prev = NULL;
+    t->in_runqueue = false;
+    return t;
+}
+
+static inline CpuRunqueue *current_rq(Scheduler *sched) {
+    if (FT_UNLIKELY(sched == NULL || !sched->initialized || sched->hal == NULL ||
+                    sched->hal->cpu_local_get == NULL)) {
         return NULL;
     }
     CpuLocal *cpu = sched->hal->cpu_local_get(sched->hal->ctx);
     bool ok = (cpu != NULL && cpu->cpu_id < sched->num_cpus &&
                sched->runqueues[cpu->cpu_id].initialized) != 0;
-    return ok ? &sched->runqueues[cpu->cpu_id] : NULL;
+    return FT_LIKELY(ok) ? &sched->runqueues[cpu->cpu_id] : NULL;
 }
 
-static SchedError enqueue_checked(Scheduler *sched, ThreadControlBlock *tcb, bool blk) {
-    if (sched == NULL || tcb == NULL) {
+static inline SchedError enqueue_checked(Scheduler *sched, ThreadControlBlock *tcb, bool blk) {
+    if (FT_UNLIKELY(sched == NULL || tcb == NULL)) {
         return SCHED_ERR_NULL;
     }
-    if (!sched->initialized || tcb->cpu_id >= sched->num_cpus) {
+    if (FT_UNLIKELY(!sched->initialized || tcb->cpu_id >= sched->num_cpus)) {
         return !sched->initialized ? SCHED_ERR_NOT_INIT : SCHED_ERR_INVALID_CPU;
     }
-    if (tcb->priority >= SCHED_PRIO_LEVELS) {
+    if (FT_UNLIKELY(tcb->priority >= SCHED_PRIO_LEVELS)) {
         return SCHED_ERR_BAD_PRIO;
     }
     CpuRunqueue *rq = &sched->runqueues[tcb->cpu_id];
@@ -55,7 +77,7 @@ static SchedError enqueue_checked(Scheduler *sched, ThreadControlBlock *tcb, boo
     bool state_ok =
         (blk ? (tcb->state == THREAD_STATE_BLOCKED)
              : (tcb->state != THREAD_STATE_DEAD && tcb->state != THREAD_STATE_RUNNING)) != 0;
-    if (rq->initialized && !tcb->is_idle && !tcb->in_runqueue && state_ok) {
+    if (FT_LIKELY(rq->initialized && !tcb->is_idle && !tcb->in_runqueue && state_ok)) {
         enqueue_locked(rq, tcb);
         err = SCHED_OK;
     }
@@ -63,8 +85,8 @@ static SchedError enqueue_checked(Scheduler *sched, ThreadControlBlock *tcb, boo
     return err;
 }
 
-static void switch_locked(Scheduler *sched, CpuRunqueue *rq, uint64_t flags,
-                          ThreadState next_state) {
+static inline void switch_locked(Scheduler *sched, CpuRunqueue *rq, uint64_t flags,
+                                 ThreadState next_state) {
     ThreadControlBlock *prev = rq->current;
     if (next_state == THREAD_STATE_READY && !prev->is_idle && prev->state == THREAD_STATE_RUNNING) {
         prev->quantum_remaining = prev->quantum_ticks;
@@ -72,8 +94,8 @@ static void switch_locked(Scheduler *sched, CpuRunqueue *rq, uint64_t flags,
     } else if (next_state != THREAD_STATE_READY && !prev->is_idle) {
         prev->state = next_state;
     }
-    ThreadControlBlock *next = sched_pick_next(rq);
-    if (next == NULL || next == prev) {
+    ThreadControlBlock *next = pick_next_locked(rq);
+    if (FT_UNLIKELY(next == NULL || next == prev)) {
         prev->state = (prev->state == THREAD_STATE_READY) ? THREAD_STATE_RUNNING : prev->state;
         rq->need_resched = false;
         spinlock_unlock_irqrestore(&rq->lock, flags);
@@ -92,14 +114,14 @@ static void switch_locked(Scheduler *sched, CpuRunqueue *rq, uint64_t flags,
     spinlock_unlock_irqrestore(&rq->lock, flags);
 }
 
-static SchedError switch_current(Scheduler *sched, ThreadState next_state) {
+static inline SchedError switch_current(Scheduler *sched, ThreadState next_state) {
     CpuRunqueue *rq = current_rq(sched);
-    if (rq == NULL) {
+    if (FT_UNLIKELY(rq == NULL)) {
         return SCHED_ERR_NOT_INIT;
     }
     uint64_t flags = spinlock_lock_irqsave(&rq->lock);
     bool blk_idle = (next_state == THREAD_STATE_BLOCKED && rq->current == rq->idle) != 0;
-    if (rq->current == NULL || blk_idle) {
+    if (FT_UNLIKELY(rq->current == NULL || blk_idle)) {
         spinlock_unlock_irqrestore(&rq->lock, flags);
         return blk_idle ? SCHED_ERR_BAD_STATE : SCHED_OK;
     }
@@ -156,24 +178,10 @@ uint64_t sched_alloc_tid(Scheduler *sched) {
 }
 
 ThreadControlBlock *sched_pick_next(CpuRunqueue *rq) {
-    if (rq == NULL || rq->ready_mask == 0U) {
-        return (rq != NULL) ? rq->idle : NULL;
+    if (FT_UNLIKELY(rq == NULL)) {
+        return NULL;
     }
-    uint32_t prio = (uint32_t)__builtin_ctz(rq->ready_mask);
-    SchedPrioQueue *q = &rq->queues[prio];
-    ThreadControlBlock *t = q->head;
-    q->head = t->rq_next;
-    if (q->head != NULL) {
-        q->head->rq_prev = NULL;
-    } else {
-        q->tail = NULL;
-        rq->ready_mask &= ~(1U << prio);
-    }
-    q->count--;
-    rq->total_ready--;
-    t->rq_next = t->rq_prev = NULL;
-    t->in_runqueue = false;
-    return t;
+    return pick_next_locked(rq);
 }
 
 SchedError sched_enqueue(Scheduler *sched, ThreadControlBlock *tcb) {
