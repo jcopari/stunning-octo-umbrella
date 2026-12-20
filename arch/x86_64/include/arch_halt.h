@@ -96,6 +96,16 @@ static inline void arch_write_cr3(uint64_t val) {
     __asm__ volatile("mov %0, %%cr3" : : "r"(val) : "memory");
 }
 
+static inline uint64_t arch_read_cr4(void) {
+    uint64_t val = 0;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(val));
+    return val;
+}
+
+static inline void arch_write_cr4(uint64_t val) {
+    __asm__ volatile("mov %0, %%cr4" : : "r"(val) : "memory");
+}
+
 static inline uint64_t arch_read_efer(void) {
     return arch_rdmsr(ARCH_MSR_IA32_EFER);
 }
