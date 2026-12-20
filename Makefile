@@ -298,6 +298,13 @@ perf-build:
 	    $(BUILD_DIR)/perf/bench_etapa2c.o $(BUILD_DIR)/perf/spinlock.o \
 	    $(BUILD_DIR)/perf/pmm_buddy.o $(BUILD_DIR)/perf/vmm.o \
 	    $(BUILD_DIR)/perf/slab.o -o $(BUILD_DIR)/perf/bench_etapa2c
+	$(CC) $(PERF_CFLAGS) -c kernel/src/thread.c -o $(BUILD_DIR)/perf/thread.o
+	$(CC) $(PERF_CFLAGS) -c kernel/src/sched.c -o $(BUILD_DIR)/perf/sched.o
+	$(CC) $(PERF_HARNESS_CFLAGS) -c perf/bench_etapa2d.c -o $(BUILD_DIR)/perf/bench_etapa2d.o
+	$(CC) $(PERF_HARNESS_CFLAGS) \
+	    $(BUILD_DIR)/perf/bench_etapa2d.o $(BUILD_DIR)/perf/sched.o \
+	    $(BUILD_DIR)/perf/thread.o $(BUILD_DIR)/perf/spinlock.o \
+	    -o $(BUILD_DIR)/perf/bench_etapa2d
 
 perf: perf-build
 	./scripts/run-perf.sh
