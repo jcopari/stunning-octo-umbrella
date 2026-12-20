@@ -86,5 +86,21 @@
       "max_ir": 790000000,
       "max_mispredicts": 1850000
     }
+  },
+  "etapa_2d": {
+    "description": "Orcamento pos-otimizacao da Sub-etapa 2D (sched / thread O(1) runqueues).",
+    "benchmarks": {
+      "sched_pick_next_1t": { "max_median_ns": 12.0 },
+      "sched_pick_next_4t": { "max_median_ns": 12.0 },
+      "sched_pick_next_16t": { "max_median_ns": 12.5 },
+      "ksched_yield_rr_4t": { "max_median_ns": 14.5 }
+    },
+    "cachegrind": {
+      "max_d1_miss_rate_pct": 0.2,
+      "max_ll_miss_rate_pct": 0.1,
+      "max_branch_mispredict_rate_pct": 0.8,
+      "max_ir": 122000000,
+      "max_mispredicts": 105000
+    }
   }
 }
