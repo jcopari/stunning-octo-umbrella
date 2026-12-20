@@ -66,6 +66,13 @@ CpuLocal *hal_cpu_local_get(void) {
     return self;
 }
 
+CpuLocal *arch_smp_cpu_local(uint32_t cpu_id) {
+    if (cpu_id >= KERNEL_MAX_CPUS) {
+        return NULL;
+    }
+    return &g_cpu_locals[cpu_id];
+}
+
 uint32_t hal_smp_online_count(void) {
     return atomic_load_explicit(&g_online_cpus, memory_order_acquire);
 }
@@ -92,6 +99,8 @@ static void init_cpu_local_slot(uint32_t cpu_id, uint32_t lapic_id, uint64_t stk
     };
     arch_wrmsr(ARCH_MSR_IA32_GS_BASE, (uint64_t)(uintptr_t)cpu);
     arch_pat_init_cpu();
+    arch_fpu_init_cpu();
+    arch_smp_record_fpu(cpu_id, arch_fpu_verify_cpu());
     arch_smp_record_online(cpu_id, lapic_id, arch_pat_verify_cpu());
 }
 

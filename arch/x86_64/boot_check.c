@@ -4,6 +4,7 @@
 #ifdef KERNEL_TEST_EXIT
 #include "cpu_local.h"
 #include "hal_apic.h"
+#include "smp_stress.h"
 #endif
 #include "hal_cpu.h"
 #include "kpanic.h"
@@ -68,7 +69,9 @@ typedef struct {
     bool timer_ok;
     bool gs_distinct;
     bool mem_ok;
+    bool fpu_ok;
     MemTestResults mem;
+    SmpStressResult stress;
 } BootCheckResult;
 
 static bool wait_for_bsp_ticks(uint64_t target) {
@@ -87,17 +90,24 @@ static bool wait_for_bsp_ticks(uint64_t target) {
     return __atomic_load_n(&cpu->tick_count, __ATOMIC_RELAXED) >= target;
 }
 
+static const char *ok_str(bool ok) {
+    return ok ? "OK" : "FAIL";
+}
+
 static void report_boot_check(const BootCheckResult *r) {
     kprintf("BOOT_CHECK CR3=0x%016lx EFER.NXE=%d CR0.WP=%d BOOT_INFO=%s GDT=%s IDT=%s DE=%s "
             "DF_IST1=%s PIC_MASKED=%s MADT_CPUS=%u APIC_TIMER=%s ONLINE_CPUS=%u GS_DISTINCT=%s "
-            "PAT=%s PMM=%s SLAB=%s TLB_SD=%s GUARD_PF=%s\n",
-            (unsigned long)r->cr3, r->nxe_ok ? 1 : 0, r->wp_ok ? 1 : 0, r->info_ok ? "OK" : "FAIL",
-            r->gdt_ok ? "OK" : "FAIL", r->idt_ok ? "OK" : "FAIL", r->de_ok ? "OK" : "FAIL",
-            r->df_ist1_ok ? "OK" : "FAIL", r->pic_masked ? "OK" : "FAIL", (unsigned)r->madt_cpus,
-            r->timer_ok ? "OK" : "FAIL", (unsigned)r->online_cpus, r->gs_distinct ? "OK" : "FAIL",
-            r->mem.pat_ok ? "OK" : "FAIL", r->mem.pmm_ok ? "OK" : "FAIL",
-            r->mem.slab_ok ? "OK" : "FAIL", r->mem.tlb_sd_ok ? "OK" : "FAIL",
-            r->mem.guard_pf_ok ? "OK" : "FAIL");
+            "PAT=%s PMM=%s SLAB=%s TLB_SD=%s GUARD_PF=%s FPU=%s\n",
+            (unsigned long)r->cr3, r->nxe_ok ? 1 : 0, r->wp_ok ? 1 : 0, ok_str(r->info_ok),
+            ok_str(r->gdt_ok), ok_str(r->idt_ok), ok_str(r->de_ok), ok_str(r->df_ist1_ok),
+            ok_str(r->pic_masked), (unsigned)r->madt_cpus, ok_str(r->timer_ok),
+            (unsigned)r->online_cpus, ok_str(r->gs_distinct), ok_str(r->mem.pat_ok),
+            ok_str(r->mem.pmm_ok), ok_str(r->mem.slab_ok), ok_str(r->mem.tlb_sd_ok),
+            ok_str(r->mem.guard_pf_ok), ok_str(r->fpu_ok));
+    kprintf("SMP_STRESS=%s CPUS=%u OPS=%lu CORRUPT=%lu FPU_ERR=%lu LEAKS=%s\n",
+            ok_str(r->stress.ok), (unsigned)r->stress.cpus_participated,
+            (unsigned long)r->stress.total_ops, (unsigned long)r->stress.corruptions,
+            (unsigned long)r->stress.fpu_errors, r->stress.leaks_zero ? "ZERO" : "LEAK");
 }
 
 static void run_smp_mem_checks(BootInfoError err, const BootInfo *info, BootCheckResult *res) {
@@ -108,6 +118,12 @@ static void run_smp_mem_checks(BootInfoError err, const BootInfo *info, BootChec
     if (mem_ok) {
         arch_sti();
         (void)arch_run_mem_self_tests(&res->mem);
+        arch_cli();
+    }
+    res->fpu_ok = (smp_ok && arch_fpu_verify_cpu() && arch_smp_all_fpu_ok()) != 0;
+    if (mem_ok && ticks_ok && arch_sched_init()) {
+        arch_sti();
+        (void)arch_run_smp_stress(&res->stress);
         arch_cli();
     }
     res->madt_cpus = arch_smp_madt_cpu_count();
@@ -135,10 +151,10 @@ static bool run_and_report_boot_checks(BootInfoError err, const BootInfo *info) 
     bool cr3_ok = ((cr3 != UINT64_C(0)) && ((cr3 & ARCH_PAGE_MASK) == UINT64_C(0))) != 0;
     bool mem_tests_ok = (res.mem_ok && res.mem.pat_ok && res.mem.pmm_ok && res.mem.slab_ok &&
                          res.mem.tlb_sd_ok && res.mem.guard_pf_ok) != 0;
-    bool all_ok =
-        (res.info_ok && cr3_ok && res.nxe_ok && res.wp_ok && res.gdt_ok && res.idt_ok &&
-         res.de_ok && res.df_ist1_ok && res.pic_masked && (res.madt_cpus > 0U) && res.timer_ok &&
-         (res.online_cpus == res.madt_cpus) && res.gs_distinct && mem_tests_ok) != 0;
+    bool all_ok = (res.info_ok && cr3_ok && res.nxe_ok && res.wp_ok && res.gdt_ok && res.idt_ok &&
+                   res.de_ok && res.df_ist1_ok && res.pic_masked && (res.madt_cpus > 0U) &&
+                   res.timer_ok && (res.online_cpus == res.madt_cpus) && res.gs_distinct &&
+                   mem_tests_ok && res.fpu_ok && res.stress.ok) != 0;
     report_boot_check(&res);
     return all_ok;
 }
@@ -149,7 +165,7 @@ void __attribute__((noreturn)) arch_post_kmain_check(BootInfoError err, const Bo
     arch_debug_exit(run_and_report_boot_checks(err, info) ? ARCH_EXIT_PASS : ARCH_EXIT_FAIL);
     arch_halt_forever();
 #else
-    if (err == BOOT_INFO_OK && arch_smp_init(info) && arch_mem_init(info)) {
+    if (err == BOOT_INFO_OK && arch_smp_init(info) && arch_mem_init(info) && arch_sched_init()) {
         arch_sti();
         for (;;) {
             __asm__ volatile("hlt");

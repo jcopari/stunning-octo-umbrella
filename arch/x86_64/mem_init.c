@@ -273,7 +273,6 @@ bool arch_mem_init(const BootInfo *info) {
     return true;
 }
 
-#ifdef KERNEL_TEST_EXIT
 bool arch_mem_get_handles(ArchMemHandles *out) {
     if (out == NULL) {
         return false;
@@ -287,4 +286,3 @@ bool arch_mem_get_handles(ArchMemHandles *out) {
     };
     return true;
 }
-#endif

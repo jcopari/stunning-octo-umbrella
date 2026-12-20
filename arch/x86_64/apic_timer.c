@@ -102,4 +102,5 @@ void arch_apic_timer_irq_handler(void) {
         (void)__atomic_add_fetch(&cpu->tick_count, UINT64_C(1), __ATOMIC_RELAXED);
     }
     hal_lapic_eoi();
+    arch_sched_on_timer_tick(cpu);
 }

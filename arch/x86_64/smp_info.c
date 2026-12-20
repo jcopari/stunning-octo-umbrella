@@ -10,6 +10,7 @@
 static _Atomic uint32_t g_cpu_apic_ids[KERNEL_MAX_CPUS];
 static _Atomic uint64_t g_online_mask = UINT64_C(0);
 static _Atomic bool g_pat_ok[KERNEL_MAX_CPUS];
+static _Atomic bool g_fpu_ok[KERNEL_MAX_CPUS];
 
 void arch_smp_record_online(uint32_t cpu_id, uint32_t apic_id, bool pat_ok) {
     if (cpu_id >= KERNEL_MAX_CPUS) {
@@ -20,6 +21,13 @@ void arch_smp_record_online(uint32_t cpu_id, uint32_t apic_id, bool pat_ok) {
     if (cpu_id < 64U) {
         (void)atomic_fetch_or_explicit(&g_online_mask, UINT64_C(1) << cpu_id, memory_order_release);
     }
+}
+
+void arch_smp_record_fpu(uint32_t cpu_id, bool fpu_ok) {
+    if (cpu_id >= KERNEL_MAX_CPUS) {
+        return;
+    }
+    atomic_store_explicit(&g_fpu_ok[cpu_id], fpu_ok, memory_order_release);
 }
 
 uint32_t arch_smp_apic_id_for_cpu(uint32_t cpu_id) {
@@ -40,6 +48,19 @@ bool arch_smp_all_pat_ok(void) {
     }
     for (uint32_t i = 0U; i < online; ++i) {
         if (!atomic_load_explicit(&g_pat_ok[i], memory_order_acquire)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool arch_smp_all_fpu_ok(void) {
+    uint32_t online = hal_smp_online_count();
+    if (online == 0U || online > KERNEL_MAX_CPUS) {
+        return false;
+    }
+    for (uint32_t i = 0U; i < online; ++i) {
+        if (!atomic_load_explicit(&g_fpu_ok[i], memory_order_acquire)) {
             return false;
         }
     }

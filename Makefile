@@ -15,7 +15,7 @@ LINKER_SCRIPT := arch/x86_64/linker.ld
 KERNEL_OPT ?= -O2
 KERNEL_CFLAGS := -std=c11 $(KERNEL_OPT) -ffreestanding -nostdlib -fno-builtin -fno-strict-aliasing \
     -Wall -Wextra -Werror -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
-    -fno-omit-frame-pointer -fno-stack-protector -fsanitize=undefined \
+    -fno-omit-frame-pointer -fno-stack-protector -fsanitize=undefined -MMD -MP \
     -Ikernel/include -Iarch/x86_64/include
 KERNEL_TEST_CFLAGS := $(KERNEL_CFLAGS) -DKERNEL_TEST_EXIT
 KERNEL_ASFLAGS := -f elf64
@@ -35,6 +35,9 @@ KERNEL_C_SRCS := \
     kernel/src/vmm.c \
     kernel/src/slab.c \
     kernel/src/kstack.c \
+    kernel/src/thread.c \
+    kernel/src/sched.c \
+    kernel/src/smp_stress.c \
     kernel/src/ubsan.c \
     kernel/src/kmain.c \
     arch/x86_64/serial.c \
@@ -45,16 +48,19 @@ KERNEL_C_SRCS := \
     arch/x86_64/lapic.c \
     arch/x86_64/apic_timer.c \
     arch/x86_64/pat.c \
+    arch/x86_64/fpu.c \
     arch/x86_64/tlb_shootdown.c \
     arch/x86_64/smp_info.c \
     arch/x86_64/smp_boot.c \
     arch/x86_64/mem_init.c \
     arch/x86_64/mem_selftest.c \
+    arch/x86_64/sched_arch.c \
     arch/x86_64/boot_check.c
 KERNEL_ASM_SRCS := \
     arch/x86_64/entry.asm \
     arch/x86_64/isr.asm \
-    arch/x86_64/ap_trampoline.asm
+    arch/x86_64/ap_trampoline.asm \
+    arch/x86_64/context_switch.asm
 
 KERNEL_OBJS := \
     $(patsubst %.c,$(BUILD_DIR)/%.o,$(KERNEL_C_SRCS)) \
@@ -66,7 +72,7 @@ KERNEL_TEST_OBJS := \
 
 BOOT_CFLAGS := --target=x86_64-unknown-windows -std=c11 -O2 -ffreestanding -fno-builtin \
     -fno-strict-aliasing -fno-stack-protector -mno-red-zone -mno-stack-arg-probe \
-    -Wall -Wextra -Werror -Iboot/include -Ikernel/include
+    -Wall -Wextra -Werror -MMD -MP -Iboot/include -Ikernel/include
 BOOT_C_SRCS := \
     boot/src/elf_loader.c \
     boot/src/mmap_norm.c \
@@ -219,6 +225,11 @@ test-host:
 	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
 	    tests/test_kstack.c kernel/src/kstack.c kernel/src/vmm.c kernel/src/spinlock.c \
 	    -o $(BUILD_DIR)/tests/test_kstack
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_thread.c kernel/src/thread.c -o $(BUILD_DIR)/tests/test_thread
+	$(CC) $(HOST_CFLAGS) $(HOST_SAN_FLAGS) \
+	    tests/test_sched.c kernel/src/sched.c kernel/src/thread.c kernel/src/spinlock.c \
+	    -o $(BUILD_DIR)/tests/test_sched
 	./$(BUILD_DIR)/tests/test_memory_map
 	./$(BUILD_DIR)/tests/test_boot_info
 	./$(BUILD_DIR)/tests/test_klib
@@ -238,6 +249,8 @@ test-host:
 	./$(BUILD_DIR)/tests/test_vmm
 	./$(BUILD_DIR)/tests/test_slab
 	./$(BUILD_DIR)/tests/test_kstack
+	./$(BUILD_DIR)/tests/test_thread
+	./$(BUILD_DIR)/tests/test_sched
 	./tests/test_arch_isolation.sh
 
 fuzz:
@@ -294,3 +307,8 @@ qemu: esp-test
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+KERNEL_DEPS := $(patsubst %.c,$(BUILD_DIR)/%.d,$(KERNEL_C_SRCS))
+KERNEL_TEST_DEPS := $(patsubst %.c,$(BUILD_DIR)/test-objs/%.d,$(KERNEL_C_SRCS))
+BOOT_DEPS := $(patsubst boot/src/%.c,$(BUILD_DIR)/boot/%.d,$(BOOT_C_SRCS)) $(BUILD_DIR)/boot/klib.d
+-include $(KERNEL_DEPS) $(KERNEL_TEST_DEPS) $(BOOT_DEPS)
