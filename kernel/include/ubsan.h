@@ -40,6 +40,7 @@ void __ubsan_handle_builtin_unreachable(void *data);
 void __ubsan_handle_load_invalid_value(void *data, void *val);
 void __ubsan_handle_nonnull_arg(void *data);
 void __ubsan_handle_function_type_mismatch(void *data, void *ptr);
+void __ubsan_handle_invalid_builtin(void *data);
 // NOLINTEND(bugprone-reserved-identifier)
 
 #endif /* FT_KERNEL_UBSAN_H */

@@ -84,3 +84,7 @@ void __ubsan_handle_function_type_mismatch(void *data, void *ptr) {
     (void)ptr;
     ubsan_report("function_type_mismatch", data);
 }
+
+void __ubsan_handle_invalid_builtin(void *data) {
+    ubsan_report("invalid_builtin", data);
+}

@@ -9,12 +9,20 @@
 
 static const SpinlockHalOps *g_hal = NULL;
 
+static __attribute__((noinline)) void spinlock_wait_contended(TicketSpinlock *lock,
+                                                              uint32_t my_ticket) {
+    const SpinlockHalOps *hal = g_hal;
+    while (atomic_load_explicit(&lock->serving, memory_order_acquire) != my_ticket) {
+        if (FT_LIKELY(hal != NULL && hal->cpu_relax != NULL)) {
+            hal->cpu_relax(hal->ctx);
+        }
+    }
+}
+
 static inline void spinlock_lock_raw(TicketSpinlock *lock) {
     uint32_t my_ticket = atomic_fetch_add_explicit(&lock->next, 1U, memory_order_relaxed);
-    while (FT_UNLIKELY(atomic_load_explicit(&lock->serving, memory_order_acquire) != my_ticket)) {
-        if (FT_LIKELY(g_hal != NULL && g_hal->cpu_relax != NULL)) {
-            g_hal->cpu_relax(g_hal->ctx);
-        }
+    if (FT_UNLIKELY(atomic_load_explicit(&lock->serving, memory_order_acquire) != my_ticket)) {
+        spinlock_wait_contended(lock, my_ticket);
     }
 }
 
@@ -62,9 +70,10 @@ uint64_t spinlock_lock_irqsave(TicketSpinlock *lock) {
     if (FT_UNLIKELY(lock == NULL)) {
         return 0U;
     }
+    const SpinlockHalOps *hal = g_hal;
     uint64_t flags = 0U;
-    if (FT_LIKELY(g_hal != NULL && g_hal->irq_save_disable != NULL)) {
-        flags = g_hal->irq_save_disable(g_hal->ctx);
+    if (FT_LIKELY(hal != NULL && hal->irq_save_disable != NULL)) {
+        flags = hal->irq_save_disable(hal->ctx);
     }
     spinlock_lock_raw(lock);
     return flags;
@@ -75,7 +84,8 @@ void spinlock_unlock_irqrestore(TicketSpinlock *lock, uint64_t flags) {
         return;
     }
     spinlock_unlock_raw(lock);
-    if (FT_LIKELY(g_hal != NULL && g_hal->irq_restore != NULL)) {
-        g_hal->irq_restore(g_hal->ctx, flags);
+    const SpinlockHalOps *hal = g_hal;
+    if (FT_LIKELY(hal != NULL && hal->irq_restore != NULL)) {
+        hal->irq_restore(hal->ctx, flags);
     }
 }

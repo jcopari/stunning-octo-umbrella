@@ -49,7 +49,7 @@ static void unmap_stack_pages(const KstackAllocator *ks, uint64_t stack_base, si
 }
 
 static void rollback_slot(KstackAllocator *ks, uint32_t slot_id, bool is_new) {
-    spinlock_lock(&ks->lock);
+    uint64_t flags = spinlock_lock_irqsave(&ks->lock);
     ks->slots[slot_id].in_use = false;
     if (is_new && ((size_t)slot_id + 1U) == ks->slot_count) {
         uint64_t total_pages = ks->slots[slot_id].pages + KSTACK_GUARD_PAGES;
@@ -58,7 +58,7 @@ static void rollback_slot(KstackAllocator *ks, uint32_t slot_id, bool is_new) {
         ks->slots[slot_id].pages = 0U;
         ks->slot_count -= 1U;
     }
-    spinlock_unlock(&ks->lock);
+    spinlock_unlock_irqrestore(&ks->lock, flags);
 }
 
 static KstackError map_stack_pages(const KstackAllocator *ks, uint64_t stack_base,
@@ -120,10 +120,10 @@ KstackError kstack_alloc(KstackAllocator *ks, size_t stack_pages, KstackInfo *ou
     }
     uint32_t slot_id = 0U;
     bool is_new = false;
-    spinlock_lock(&ks->lock);
+    uint64_t flags = spinlock_lock_irqsave(&ks->lock);
     KstackError err = reserve_slot(ks, stack_pages, &slot_id, &is_new);
     uint64_t guard_bottom = (err == KSTACK_OK) ? ks->slots[slot_id].base : 0U;
-    spinlock_unlock(&ks->lock);
+    spinlock_unlock_irqrestore(&ks->lock, flags);
     if (err != KSTACK_OK) {
         return err;
     }
@@ -142,20 +142,24 @@ KstackError kstack_free(KstackAllocator *ks, const KstackInfo *info) {
     if (ks == NULL || info == NULL || !ks->initialized) {
         return KSTACK_ERR_NULL;
     }
-    spinlock_lock(&ks->lock);
+    uint64_t flags = spinlock_lock_irqsave(&ks->lock);
     if (info->slot_id >= ks->slot_count) {
-        spinlock_unlock(&ks->lock);
+        spinlock_unlock_irqrestore(&ks->lock, flags);
         return KSTACK_ERR_INVALID_ARG;
     }
     KstackSlot *slot = &ks->slots[info->slot_id];
     uint64_t stack_base = slot->base + KERNEL_PAGE_SIZE;
     if (!slot->in_use || slot->base != info->guard_bottom || info->stack_base != stack_base ||
         slot->pages != info->stack_pages) {
-        spinlock_unlock(&ks->lock);
+        spinlock_unlock_irqrestore(&ks->lock, flags);
         return KSTACK_ERR_INVALID_ARG;
     }
+    slot->pages = 0U;
+    spinlock_unlock_irqrestore(&ks->lock, flags);
     unmap_stack_pages(ks, stack_base, info->stack_pages);
+    flags = spinlock_lock_irqsave(&ks->lock);
+    slot->pages = info->stack_pages;
     slot->in_use = false;
-    spinlock_unlock(&ks->lock);
+    spinlock_unlock_irqrestore(&ks->lock, flags);
     return KSTACK_OK;
 }

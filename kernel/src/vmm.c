@@ -63,9 +63,7 @@ static VmmError validate_flags_cache(uint32_t flags, VmmCacheMode cache) {
     if ((flags & (VMM_FLAG_WRITE | VMM_FLAG_EXEC)) == (VMM_FLAG_WRITE | VMM_FLAG_EXEC)) {
         return VMM_ERR_WX;
     }
-    return (cache != VMM_CACHE_WB && cache != VMM_CACHE_UC && cache != VMM_CACHE_WC)
-               ? VMM_ERR_INVALID_CACHE
-               : VMM_OK;
+    return ((uint32_t)cache > (uint32_t)VMM_CACHE_WC) ? VMM_ERR_INVALID_CACHE : VMM_OK;
 }
 
 static uint64_t encode_pte(uint64_t phys, uint32_t flags, VmmCacheMode cache) {
@@ -113,8 +111,9 @@ static uint64_t alloc_child_table(const AddressSpace *as, uint64_t *slot, Create
         return 0U;
     }
     uint64_t *next_tbl = (uint64_t *)as->ops->phys_to_ptr(as->ops->ctx, next_phys);
-    for (size_t i = 0U; i < PT_ENTRIES; i += 4U) {
+    for (size_t i = 0U; i < PT_ENTRIES; i += 8U) {
         next_tbl[i] = next_tbl[i + 1U] = next_tbl[i + 2U] = next_tbl[i + 3U] = 0U;
+        next_tbl[i + 4U] = next_tbl[i + 5U] = next_tbl[i + 6U] = next_tbl[i + 7U] = 0U;
     }
     *slot = (next_phys & PTE_ADDR_MASK) | PTE_PRESENT | PTE_RW;
     created->parent_slots[created->count] = slot;
@@ -155,11 +154,9 @@ static size_t prune_empty_tables(const AddressSpace *as, const WalkPath *path, u
     for (uint32_t step = VMM_LEVELS - 1U; step > 0U; --step) {
         uint64_t *tbl = (uint64_t *)as->ops->phys_to_ptr(as->ops->ctx, path->table_phys[step]);
         uint64_t busy = 0U;
-        for (size_t i = 0U; i < PT_ENTRIES; i += 4U) {
-            busy |= tbl[i] | tbl[i + 1U] | tbl[i + 2U] | tbl[i + 3U];
-            if (busy != 0U) {
-                break;
-            }
+        for (size_t i = 0U; i < PT_ENTRIES && busy == 0U; i += 8U) {
+            busy |= tbl[i] | tbl[i + 1U] | tbl[i + 2U] | tbl[i + 3U] | tbl[i + 4U] | tbl[i + 5U] |
+                    tbl[i + 6U] | tbl[i + 7U];
         }
         if (busy != 0U) {
             break;
@@ -171,25 +168,27 @@ static size_t prune_empty_tables(const AddressSpace *as, const WalkPath *path, u
     return count;
 }
 
-static void unlock_and_shootdown(AddressSpace *as, uint64_t virt, bool do_shootdown) {
+static inline void unlock_shootdown(AddressSpace *as, uint64_t va, bool sync, uint64_t flags) {
     uint64_t mask = atomic_load_explicit(&as->active_cpu_mask, memory_order_acquire);
-    spinlock_unlock(&as->lock);
-    if (do_shootdown) {
-        as->ops->tlb_shootdown(as->ops->ctx, as->aspace_id, mask, virt);
+    spinlock_unlock_irqrestore(&as->lock, flags);
+    if (sync) {
+        as->ops->tlb_shootdown(as->ops->ctx, as->aspace_id, mask, va);
     }
 }
 
-static VmmError lock_validated_leaf(AddressSpace *as, uint64_t virt, WalkPath *path) {
-    VmmError err = validate_as_virt(as, virt);
+static inline VmmError lock_leaf(AddressSpace *as, uint64_t va, WalkPath *path,
+                                 uint64_t *out_flags) {
+    VmmError err = validate_as_virt(as, va);
     if (err != VMM_OK) {
         return err;
     }
-    spinlock_lock(&as->lock);
-    err = walk_path(as, virt, NULL, path);
+    uint64_t flags = spinlock_lock_irqsave(&as->lock);
+    err = walk_path(as, va, NULL, path);
     if (FT_UNLIKELY(err != VMM_OK || (*path->slots[VMM_LEVELS - 1U] & PTE_PRESENT) == 0U)) {
-        spinlock_unlock(&as->lock);
+        spinlock_unlock_irqrestore(&as->lock, flags);
         return (err != VMM_OK) ? err : VMM_ERR_NOT_MAPPED;
     }
+    *out_flags = flags;
     return VMM_OK;
 }
 
@@ -226,32 +225,33 @@ VmmError vmm_map(AddressSpace *as, const VmmMapReq *req) {
     }
     CreatedTables created = {0};
     WalkPath path = {0};
-    spinlock_lock(&as->lock);
+    uint64_t flags = spinlock_lock_irqsave(&as->lock);
     err = walk_path(as, req->virt, &created, &path);
     uint64_t old_pte = (err == VMM_OK) ? *path.slots[VMM_LEVELS - 1U] : 0U;
     bool replaced = (old_pte & PTE_PRESENT) != 0U;
     if (err != VMM_OK || (replaced && (req->flags & VMM_FLAG_REPLACE) == 0U)) {
         rollback_tables(as, &created);
-        spinlock_unlock(&as->lock);
+        spinlock_unlock_irqrestore(&as->lock, flags);
         return (err != VMM_OK) ? err : VMM_ERR_ALREADY_MAPPED;
     }
     propagate_user(&path, req->flags);
     *path.slots[VMM_LEVELS - 1U] = encode_pte(req->phys, req->flags, req->cache);
-    unlock_and_shootdown(as, req->virt, replaced);
+    unlock_shootdown(as, req->virt, replaced, flags);
     return VMM_OK;
 }
 
 VmmError vmm_unmap(AddressSpace *as, uint64_t virt, bool free_frame, uint64_t *out_phys) {
     WalkPath path = {0};
     uint64_t pruned[VMM_LEVELS - 1U];
-    VmmError err = lock_validated_leaf(as, virt, &path);
+    uint64_t flags = 0U;
+    VmmError err = lock_leaf(as, virt, &path, &flags);
     if (err != VMM_OK) {
         return err;
     }
     uint64_t phys = *path.slots[VMM_LEVELS - 1U] & PTE_ADDR_MASK;
     *path.slots[VMM_LEVELS - 1U] = 0U;
     size_t pruned_count = prune_empty_tables(as, &path, pruned);
-    unlock_and_shootdown(as, virt, true);
+    unlock_shootdown(as, virt, true, flags);
     if (free_frame) {
         as->ops->free_page(as->ops->ctx, phys);
     }
@@ -270,14 +270,15 @@ VmmError vmm_protect(AddressSpace *as, uint64_t virt, uint32_t flags, VmmCacheMo
         return err;
     }
     WalkPath path = {0};
-    err = lock_validated_leaf(as, virt, &path);
+    uint64_t irq_flags = 0U;
+    err = lock_leaf(as, virt, &path, &irq_flags);
     if (err != VMM_OK) {
         return err;
     }
     uint64_t phys = *path.slots[VMM_LEVELS - 1U] & PTE_ADDR_MASK;
     propagate_user(&path, flags);
     *path.slots[VMM_LEVELS - 1U] = encode_pte(phys, flags, cache);
-    unlock_and_shootdown(as, virt, true);
+    unlock_shootdown(as, virt, true, irq_flags);
     return VMM_OK;
 }
 
@@ -287,12 +288,13 @@ VmmError vmm_query(AddressSpace *as, uint64_t virt, VmmMapping *out) {
     }
     out->present = false;
     WalkPath path = {0};
-    VmmError err = lock_validated_leaf(as, virt, &path);
+    uint64_t flags = 0U;
+    VmmError err = lock_leaf(as, virt, &path, &flags);
     if (err != VMM_OK) {
         return err;
     }
     uint64_t pte = *path.slots[VMM_LEVELS - 1U];
-    spinlock_unlock(&as->lock);
+    spinlock_unlock_irqrestore(&as->lock, flags);
     *out = (VmmMapping){pte & PTE_ADDR_MASK, decode_flags(pte), decode_cache(pte), true};
     return VMM_OK;
 }

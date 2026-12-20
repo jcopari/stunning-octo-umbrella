@@ -19,7 +19,7 @@ static _Atomic uint64_t g_sd_gen __attribute__((aligned(64))) = UINT64_C(0);
 static _Atomic uint64_t g_sd_ack_gen[KERNEL_MAX_CPUS] __attribute__((aligned(64)));
 static uint64_t g_last_acks[KERNEL_MAX_CPUS];
 
-void arch_tlb_shootdown_poll(void) {
+static void poll_shootdown_irqoff(void) {
     uint64_t gen = atomic_load_explicit(&g_sd_gen, memory_order_acquire);
     CpuLocal *cpu = hal_cpu_local_get();
     if (gen == UINT64_C(0) || cpu == NULL || cpu->cpu_id >= KERNEL_MAX_CPUS) {
@@ -39,6 +39,15 @@ void arch_tlb_shootdown_poll(void) {
     }
     arch_invlpg(virt);
     atomic_store_explicit(&g_sd_ack_gen[cid], gen, memory_order_release);
+}
+
+void arch_tlb_shootdown_poll(void) {
+    uint64_t rflags = arch_read_rflags();
+    arch_cli();
+    poll_shootdown_irqoff();
+    if ((rflags & ARCH_RFLAGS_IF) != UINT64_C(0)) {
+        arch_sti();
+    }
 }
 
 void arch_tlb_shootdown_irq_handler(void) {
